@@ -2,20 +2,21 @@
   <img width="100" height="100" alt="ic_launcher" src="https://github.com/user-attachments/assets/77039c32-8a49-4807-a22d-0b6f3f468534" />
 </p>
 
-
-# NoteCraft The Noteblock Player 🎧🎵
-
+<p align="center">
+ NoteCraft The Noteblock Player 🎧🎵 
+</p>
 >[!IMPORTANT]
 >If you are hater or not like app with AI
 >You can ignore this repository.
 
 ![With Kotlin](https://img.shields.io/badge/Kotlin-violet?style=for-the-badge&logo=Kotlin&logoColor=%237F52FF&logoSize=auto&label=With&labelColor=dark%20gray&color)
 ![Static Badge](https://img.shields.io/badge/VinPut-async?style=flat&logo=VinPut-async&logoColor=%2368c1e5&logoSize=Auto&label=Made%20by&labelColor=dark%20gray&color=%2368c1e5)
+![Static Badge](https://img.shields.io/badge/Rust?style=for-the-badge&logo=Rust&logoColor=%2300000&logoSize=Auto&label=With&labelColor=Light%20gray&color=%2300000&cacheSeconds=10)
 
 > 🗣️ this my first repository
 
 ### Description
-NoteCraft is a music player can actually play the [Note Block Studio](noteblock.studio) file music on Android! can play music with file that supports on NoteCraft:
+NoteCraft is a music player can actually play the [Note Block Studio](noteblock.studio). file music on Android! can play music with file that supports on NoteCraft:
 |     File Supported   |
 |-------------:|
 |.Opus    |
@@ -24,6 +25,8 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |.nbs     |
 |.aac     |
 |etc.     |
+
+### and support rust now, it will be fast! 
 
 ## What I use to make NoteCraft
 
