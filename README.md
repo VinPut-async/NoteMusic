@@ -8,6 +8,5 @@
 ![Static Badge](https://img.shields.io/badge/VinPut-async?style=flat&logo=VinPut-async&logoColor=%2368c1e5&logoSize=Auto&label=Made%20by&labelColor=dark%20gray&color=%2368c1e5)
 
 # screenshot
-<picture>
- <img scr="https://kommodo.ai/i/Tm06EZA4G1WQ0niVVmE4">
-</picture>
+![guy](<img width="720" height="1600" alt="Screenshot_2026-12-19-18-35-00-405_com aistudio notecraft nbsxqp" src="https://github.com/user-attachments/assets/d6b0967b-2726-4811-9817-c844e74e07f4" />
+)
