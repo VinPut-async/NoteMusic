@@ -5,6 +5,7 @@
 <p align="center">
  NoteCraft The Noteblock Player 🎧🎵 
 </p>
+
 >[!IMPORTANT]
 >If you are hater or not like app with AI
 >You can ignore this repository.
@@ -26,12 +27,14 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |.aac     |
 |etc.     |
 
-### and support rust now, it will be fast! 
+
+### and support rust now, it will be fast and kotlin stable!
+
 
 ## What I use to make NoteCraft
 
-![My Skills](https://go-skill-icons.vercel.app/api/icons?i=gemini,kotlin,rust)
-![u](https://go-skill-icons.vercel.app/api/icons?i=android,git,github)
+<img src="https://skillicons.dev/icons?i=gemini,kotlin,rust,github" />
+
 # screenshot
 <p align="left">
   <img width="200" height="400" alt="Screenshot_2026-12-19-18-35-00-405_com aistudio notecraft nbsxqp" src="https://github.com/user-attachments/assets/d6b0967b-2726-4811-9817-c844e74e07f4" >
