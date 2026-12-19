@@ -122,6 +122,7 @@ class NoteCraftPlayerEngine(
     @Volatile private var soundModeVolatile = SoundEngineMode.MINECRAFT
     @Volatile private var eqEnabledVolatile = true
     @Volatile private var eqGainsVolatile = listOf(0f, 0f, 0f, 0f, 0f)
+    @Volatile private var eqVersionVolatile = 0
     @Volatile private var duckGainVolatile = 1.0f
     @Volatile private var visualizerVisible = false
     @Volatile private var appForeground = true
@@ -375,6 +376,7 @@ class NoteCraftPlayerEngine(
     fun setEqGains(gainsDb: List<Float>) {
         val normalized = List(5) { idx -> gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
         eqGainsVolatile = normalized
+        eqVersionVolatile++
         fiveBandEq.updateGains(normalized)
         _state.update { it.copy(eqGainsDb = normalized) }
         applyMediaEqualizer()
@@ -456,9 +458,15 @@ class NoteCraftPlayerEngine(
             fiveBandEq.updateGains(eqGainsVolatile)
             fiveBandEq.applyPendingIfDirty()
 
-            // 64-slot zero-allocation voice pool so busy chords never choke or drop notes!
+            // 64-slot zero-allocation voice pool (prefer native Rust DSP when bundled!)
             val maxVoices = 64
-            val voicePool = Array(maxVoices) { AudioSynthesizer.VoiceSlot() }
+            val rustHandle = NativeRustDsp.createEngine(sr, maxVoices)
+            val useRust = rustHandle != 0L
+            var lastEqVersion = eqVersionVolatile
+            if (useRust) {
+                NativeRustDsp.updateEq(rustHandle, eqGainsVolatile)
+            }
+            val voicePool = if (useRust) emptyArray() else Array(maxVoices) { AudioSynthesizer.VoiceSlot() }
             val instruments = NbsInstrument.entries
             val localTickArray = tickArray
             val localTickMap = notesByTickMap
@@ -467,6 +475,7 @@ class NoteCraftPlayerEngine(
             val localLocked = layerLocked
 
             val pcmOut = ShortArray(chunkFrames * 2)
+            val rustScratchBuf = if (useRust) ShortArray(chunkFrames * 2) else ShortArray(0)
             val barEnergy = FloatArray(24)
             val smoothBars = FloatArray(24) { 0.06f }
             val wavePreview = FloatArray(48)
@@ -516,15 +525,28 @@ class NoteCraftPlayerEngine(
                 val freq = AudioSynthesizer.nbsKeyToFrequency(note.key, note.pitch)
 
                 seedCounter = seedCounter * 1664525 + 1013904223
-                voicePool[acquireSlotIdx()].trigger(
-                    inst = inst,
-                    key = note.key,
-                    frequency = freq,
-                    panL = pL,
-                    panR = pR,
-                    engineMode = mode,
-                    seed = seedCounter
-                )
+                if (useRust) {
+                    NativeRustDsp.triggerNote(
+                        handle = rustHandle,
+                        instrumentId = inst.id,
+                        key = note.key,
+                        frequency = freq,
+                        panL = pL,
+                        panR = pR,
+                        synthMode = mode == SoundEngineMode.SYNTHESIZED,
+                        seed = seedCounter
+                    )
+                } else {
+                    voicePool[acquireSlotIdx()].trigger(
+                        inst = inst,
+                        key = note.key,
+                        frequency = freq,
+                        panL = pL,
+                        panR = pR,
+                        engineMode = mode,
+                        seed = seedCounter
+                    )
+                }
 
                 if (visualizerVisible && appForeground) {
                     val bandIdx = ((note.key.coerceIn(15, 75) - 15) * 23 / 60).coerceIn(0, 23)
@@ -544,16 +566,28 @@ class NoteCraftPlayerEngine(
                     val seek = seekTargetTick
                     if (seek >= 0) {
                         currentTick = seek
-                        for (i in 0 until maxVoices) voicePool[i].active = false
+                        if (useRust) {
+                            NativeRustDsp.reset(rustHandle)
+                        } else {
+                            for (i in 0 until maxVoices) voicePool[i].active = false
+                            highestActiveSlot = 0
+                            fiveBandEq.reset()
+                        }
                         activeVoicesCount = 0
-                        highestActiveSlot = 0
                         samplesUntilNextTick = 0.0
                         barEnergy.fill(0f)
-                        fiveBandEq.reset()
                         seekTargetTick = -1
                     }
 
-                    fiveBandEq.applyPendingIfDirty()
+                    if (useRust) {
+                        val ver = eqVersionVolatile
+                        if (ver != lastEqVersion) {
+                            lastEqVersion = ver
+                            NativeRustDsp.updateEq(rustHandle, eqGainsVolatile)
+                        }
+                    } else {
+                        fiveBandEq.applyPendingIfDirty()
+                    }
 
                     val effectiveTps = (seq.tempoTps * speedMultiplierVolatile).coerceIn(0.5f, 90f)
                     val samplesPerTick = sr.toDouble() / effectiveTps
@@ -564,95 +598,159 @@ class NoteCraftPlayerEngine(
 
                     var chunkPeak = 0f
 
-                    for (frame in 0 until chunkFrames) {
-                        // Use while loop so high BPM never drifts or lags behind!
-                        while (samplesUntilNextTick <= 0.0) {
-                            if (currentTick <= seq.lengthTicks) {
-                                if (localTickArray != null) {
-                                    if (currentTick in localTickArray.indices) {
-                                        val notes = localTickArray[currentTick]
+                    if (useRust) {
+                        // Rust fast-path: trigger notes for this chunk's ticks, then render entire chunk in native Rust!
+                        var subRendered = 0
+                        while (subRendered < chunkFrames) {
+                            while (samplesUntilNextTick <= 0.0) {
+                                if (currentTick <= seq.lengthTicks) {
+                                    if (localTickArray != null) {
+                                        if (currentTick in localTickArray.indices) {
+                                            val notes = localTickArray[currentTick]
+                                            if (notes != null) {
+                                                for (nIdx in notes.indices) triggerNote(notes[nIdx], mode)
+                                            }
+                                        }
+                                    } else {
+                                        val notes = localTickMap[currentTick]
+                                        if (notes != null) {
+                                            for (nIdx in notes.indices) triggerNote(notes[nIdx], mode)
+                                        }
+                                    }
+                                    currentTick++
+                                    currentTickVolatile = currentTick
+                                    samplesUntilNextTick += samplesPerTick
+                                } else if (activeVoicesCount == 0) {
+                                    if (myToken == stopToken) {
+                                        playingFlag = false
+                                        abandonAudioFocus()
+                                        _state.update {
+                                            it.copy(
+                                                isPlaying = false,
+                                                positionMs = seq.durationMs,
+                                                currentTick = seq.lengthTicks,
+                                                activeVoiceCount = 0
+                                            )
+                                        }
+                                        decayVisualizer()
+                                        onTrackCompleted()
+                                    }
+                                    return@Thread
+                                } else {
+                                    samplesUntilNextTick = 1024.0
+                                    break
+                                }
+                            }
+                            val remain = chunkFrames - subRendered
+                            val step = samplesUntilNextTick.toInt().coerceIn(1, remain)
+                            val targetBuf = if (subRendered == 0) pcmOut else rustScratchBuf
+                            activeVoicesCount = NativeRustDsp.renderChunk(rustHandle, targetBuf, step, eqOn, duck)
+                            if (targetBuf !== pcmOut) {
+                                System.arraycopy(targetBuf, 0, pcmOut, subRendered * 2, step * 2)
+                            }
+                            samplesUntilNextTick -= step.toDouble()
+                            subRendered += step
+                        }
+                        if (captureVis) {
+                            for (w in 0 until 48) {
+                                val fi = (w * waveStep).coerceAtMost(chunkFrames - 1) shl 1
+                                val mono = ((pcmOut[fi].toInt() + pcmOut[fi + 1].toInt()) * 0.5f) / 32767f
+                                wavePreview[w] = mono
+                                val am = abs(mono)
+                                if (am > chunkPeak) chunkPeak = am
+                            }
+                        }
+                    } else {
+                        for (frame in 0 until chunkFrames) {
+                            // Use while loop so high BPM never drifts or lags behind!
+                            while (samplesUntilNextTick <= 0.0) {
+                                if (currentTick <= seq.lengthTicks) {
+                                    if (localTickArray != null) {
+                                        if (currentTick in localTickArray.indices) {
+                                            val notes = localTickArray[currentTick]
+                                            if (notes != null) {
+                                                for (nIdx in notes.indices) {
+                                                    triggerNote(notes[nIdx], mode)
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val notes = localTickMap[currentTick]
                                         if (notes != null) {
                                             for (nIdx in notes.indices) {
                                                 triggerNote(notes[nIdx], mode)
                                             }
                                         }
                                     }
-                                } else {
-                                    val notes = localTickMap[currentTick]
-                                    if (notes != null) {
-                                        for (nIdx in notes.indices) {
-                                            triggerNote(notes[nIdx], mode)
+                                    currentTick++
+                                    currentTickVolatile = currentTick
+                                    samplesUntilNextTick += samplesPerTick
+                                } else if (activeVoicesCount == 0) {
+                                    if (myToken == stopToken) {
+                                        playingFlag = false
+                                        abandonAudioFocus()
+                                        _state.update {
+                                            it.copy(
+                                                isPlaying = false,
+                                                positionMs = seq.durationMs,
+                                                currentTick = seq.lengthTicks,
+                                                activeVoiceCount = 0
+                                            )
                                         }
+                                        decayVisualizer()
+                                        onTrackCompleted()
                                     }
+                                    return@Thread
+                                } else {
+                                    samplesUntilNextTick = 1024.0
+                                    break
                                 }
-                                currentTick++
-                                currentTickVolatile = currentTick
-                                samplesUntilNextTick += samplesPerTick
-                            } else if (activeVoicesCount == 0) {
-                                if (myToken == stopToken) {
-                                    playingFlag = false
-                                    abandonAudioFocus()
-                                    _state.update {
-                                        it.copy(
-                                            isPlaying = false,
-                                            positionMs = seq.durationMs,
-                                            currentTick = seq.lengthTicks,
-                                            activeVoiceCount = 0
-                                        )
-                                    }
-                                    decayVisualizer()
-                                    onTrackCompleted()
-                                }
-                                return@Thread
-                            } else {
-                                samplesUntilNextTick = 1024.0
-                                break
                             }
-                        }
-                        samplesUntilNextTick -= 1.0
+                            samplesUntilNextTick -= 1.0
 
-                        var sumL = 0f
-                        var sumR = 0f
-                        var alive = 0
-                        var newMaxIdx = 0
-                        val scanEnd = highestActiveSlot
-                        for (i in 0..scanEnd) {
-                            val slot = voicePool[i]
-                            if (slot.active) {
-                                val s = slot.renderSample()
-                                sumL += s * slot.gainL
-                                sumR += s * slot.gainR
+                            var sumL = 0f
+                            var sumR = 0f
+                            var alive = 0
+                            var newMaxIdx = 0
+                            val scanEnd = highestActiveSlot
+                            for (i in 0..scanEnd) {
+                                val slot = voicePool[i]
                                 if (slot.active) {
-                                    alive++
-                                    newMaxIdx = i
+                                    val s = slot.renderSample()
+                                    sumL += s * slot.gainL
+                                    sumR += s * slot.gainR
+                                    if (slot.active) {
+                                        alive++
+                                        newMaxIdx = i
+                                    }
                                 }
                             }
-                        }
-                        activeVoicesCount = alive
-                        highestActiveSlot = newMaxIdx
+                            activeVoicesCount = alive
+                            highestActiveSlot = newMaxIdx
 
-                        // Balanced polyphonic loudness + monotonic C1 soft-knee limiter + focus ducking
-                        var outL = AudioSynthesizer.softLimit(sumL * 1.02f * duck)
-                        var outR = AudioSynthesizer.softLimit(sumR * 1.02f * duck)
+                            // Balanced polyphonic loudness + monotonic C1 soft-knee limiter + focus ducking
+                            var outL = AudioSynthesizer.softLimit(sumL * 1.02f * duck)
+                            var outR = AudioSynthesizer.softLimit(sumR * 1.02f * duck)
 
-                        if (eqOn) {
-                            outL = AudioSynthesizer.softLimit(fiveBandEq.processLeft(outL))
-                            outR = AudioSynthesizer.softLimit(fiveBandEq.processRight(outR))
-                        }
-
-                        if (captureVis) {
-                            val mono = (outL + outR) * 0.5f
-                            val am = abs(mono)
-                            if (am > chunkPeak) chunkPeak = am
-                            if (frame % waveStep == 0) {
-                                val wIdx = frame / waveStep
-                                if (wIdx < 48) wavePreview[wIdx] = mono
+                            if (eqOn) {
+                                outL = AudioSynthesizer.softLimit(fiveBandEq.processLeft(outL))
+                                outR = AudioSynthesizer.softLimit(fiveBandEq.processRight(outR))
                             }
-                        }
 
-                        val idx = frame shl 1
-                        pcmOut[idx] = (outL * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                        pcmOut[idx + 1] = (outR * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                            if (captureVis) {
+                                val mono = (outL + outR) * 0.5f
+                                val am = abs(mono)
+                                if (am > chunkPeak) chunkPeak = am
+                                if (frame % waveStep == 0) {
+                                    val wIdx = frame / waveStep
+                                    if (wIdx < 48) wavePreview[wIdx] = mono
+                                }
+                            }
+
+                            val idx = frame shl 1
+                            pcmOut[idx] = (outL * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                            pcmOut[idx + 1] = (outR * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                        }
                     }
 
                     val written = track.write(pcmOut, 0, pcmOut.size)
@@ -698,6 +796,7 @@ class NoteCraftPlayerEngine(
             } catch (_: InterruptedException) {
                 // Normal pause/stop
             } finally {
+                if (useRust) NativeRustDsp.destroyEngine(rustHandle)
                 runCatching {
                     track.pause()
                     track.flush()
