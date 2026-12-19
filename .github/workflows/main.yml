@@ -62,7 +62,9 @@ jobs:
           workspaces: rust/notecraft-dsp
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
 
       - name: Build native Rust DSP library (libnotecraft_dsp.so)
         working-directory: rust/notecraft-dsp
