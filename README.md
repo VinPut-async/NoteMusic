@@ -1,3 +1,8 @@
+<p align="center">
+  <img width="100" height="100" alt="ic_launcher" src="https://github.com/user-attachments/assets/77039c32-8a49-4807-a22d-0b6f3f468534" />
+</p>
+
+
 # NoteCraft The Noteblock Player 🎧🎵
 
 >[!IMPORTANT]
@@ -19,6 +24,11 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |.nbs     |
 |.aac     |
 |etc.     |
+
+## What I use to make NoteCraft
+
+![My Skills](https://go-skill-icons.vercel.app/api/icons?i=gemini,kotlin,rust)
+![u](https://go-skill-icons.vercel.app/api/icons?i=android,git,github)
 # screenshot
 <p align="left">
   <img width="200" height="400" alt="Screenshot_2026-12-19-18-35-00-405_com aistudio notecraft nbsxqp" src="https://github.com/user-attachments/assets/d6b0967b-2726-4811-9817-c844e74e07f4" >
