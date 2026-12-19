@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,33 +35,55 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Login
+import androidx.compose.material.icons.rounded.Logout
+import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.Wallpaper
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.audio.VisualizerStyle
 import com.example.data.AccentPalette
 import com.example.data.AppFontChoice
 import com.example.data.BuiltInWallpaper
@@ -69,19 +98,34 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    openWorldSignInInitially: Boolean,
+    onConsumeWorldSignInTrigger: () -> Unit,
     onSetThemeStyle: (ThemeStyle) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetAccent: (AccentPalette) -> Unit,
     onSetFont: (AppFontChoice) -> Unit,
     onSetWallpaper: (BuiltInWallpaper) -> Unit,
-    onPickCustomWallpaper: (android.net.Uri) -> Unit,
+    onPickCustomWallpaper: (Uri) -> Unit,
     onSetFrostBlur: (Float) -> Unit,
     onSetAutoFallback: (Boolean) -> Unit,
+    onSetVisualizerEnabled: (Boolean) -> Unit,
+    onSetVisualizerStyleEnabled: (VisualizerStyle, Boolean) -> Unit,
+    onWorldSessionSynced: (String) -> Unit,
+    onWorldSignOut: () -> Unit,
     onOpenEqualizer: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
     val style = LocalNoteCraftStyle.current
     val accent = style.accentColor
+    val context = LocalContext.current
+    var showWorldSignInDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(openWorldSignInInitially) {
+        if (openWorldSignInInitially) {
+            showWorldSignInDialog = true
+            onConsumeWorldSignInTrigger()
+        }
+    }
 
     // Zero-permission Android Photo Picker for custom Frost Glass wallpaper
     val photoPicker = rememberLauncherForActivityResult(
@@ -340,6 +384,130 @@ fun SettingsScreen(
             }
         }
 
+        // Note Block World Account (Web Sign-In for Google, GitHub, Epic Games)
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("settings_world_account_card"),
+                borderAccent = if (settings.worldSignedIn) accent.copy(alpha = 0.6f) else null
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = if (settings.worldSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = accent
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Note Block World Account", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = if (settings.worldSignedIn) {
+                                "Connected (${settings.worldAccountLabel.ifBlank { "Web Session" }})"
+                            } else {
+                                "Sign in with Google, GitHub, or Epic Games"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (settings.worldSignedIn) accent else style.subtleText
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "NoteCraft syncs your real noteblock.world web session cookies so direct song search & downloads work seamlessly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showWorldSignInDialog = true },
+                        modifier = Modifier.weight(1f).testTag("settings_world_signin_button")
+                    ) {
+                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (settings.worldSignedIn) "Refresh Sign-In" else "Sign In via Web")
+                    }
+                    if (settings.worldSignedIn) {
+                        OutlinedButton(
+                            onClick = onWorldSignOut,
+                            modifier = Modifier.testTag("settings_world_signout_button")
+                        ) {
+                            Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Sign Out")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Visualizer Performance & Per-Style Controls
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_visualizer_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = accent)
+                        Column {
+                            Text("Audio Visualizer", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Turn off animations if you notice frame drops",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = style.subtleText
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.visualizerEnabled,
+                        onCheckedChange = onSetVisualizerEnabled,
+                        modifier = Modifier.testTag("visualizer_master_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    VisualizerStyle.entries.forEach { vStyle ->
+                        val isEnabled = vStyle in settings.enabledVisualizerStyles
+                        val desc = when (vStyle) {
+                            VisualizerStyle.BARS -> "Classic reactive spectrum bars"
+                            VisualizerStyle.WAVEFORM -> "Smooth oscilloscope waveform"
+                            VisualizerStyle.BLOCKS -> "Note-block step equalizer columns"
+                            VisualizerStyle.RADIAL -> "Pulsing radial aura ring"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(vStyle.label, style = MaterialTheme.typography.titleSmall)
+                                Text(desc, style = MaterialTheme.typography.bodySmall, color = style.subtleText)
+                            }
+                            Switch(
+                                checked = isEnabled && settings.visualizerEnabled,
+                                onCheckedChange = { checked -> onSetVisualizerStyleEnabled(vStyle, checked) },
+                                modifier = Modifier.testTag("visualizer_toggle_${vStyle.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Audio & NBS Compatibility Engine
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -377,6 +545,127 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Open Custom 5-Band Equalizer")
+                }
+            }
+        }
+    }
+
+    if (showWorldSignInDialog) {
+        WorldSignInWebDialog(
+            onDoneAndSync = {
+                onWorldSessionSynced("Web Session")
+                showWorldSignInDialog = false
+            },
+            onOpenExternalBrowser = {
+                runCatching {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("https://noteblock.world"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                }
+            },
+            onDismiss = { showWorldSignInDialog = false }
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun WorldSignInWebDialog(
+    onDoneAndSync: () -> Unit,
+    onOpenExternalBrowser: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+    var progress by remember { mutableIntStateOf(0) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 24.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("noteblock.world Sign-In", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Google, GitHub, or Epic Games",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = style.subtleText
+                        )
+                    }
+                    IconButton(onClick = onOpenExternalBrowser, modifier = Modifier.testTag("world_auth_open_browser")) {
+                        Icon(Icons.Rounded.OpenInBrowser, contentDescription = "Open in browser", tint = accent)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("world_auth_close")) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.cd_close))
+                    }
+                }
+                if (progress in 1..99) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = accent
+                    )
+                }
+                AndroidView(
+                    modifier = Modifier.weight(1f).fillMaxWidth().testTag("world_auth_webview"),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
+                            settings.loadWithOverviewMode = true
+                            settings.useWideViewPort = true
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    progress = newProgress
+                                }
+                            }
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    CookieManager.getInstance().flush()
+                                }
+                            }
+                            loadUrl("https://noteblock.world")
+                        }
+                    }
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) { Text("Close") }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            runCatching { CookieManager.getInstance().flush() }
+                            onDoneAndSync()
+                        },
+                        modifier = Modifier.testTag("world_auth_done_sync")
+                    ) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Done & Sync")
+                    }
                 }
             }
         }

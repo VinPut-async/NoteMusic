@@ -28,11 +28,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -51,6 +57,8 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,6 +104,7 @@ import com.example.audio.SoundEngineMode
 import com.example.audio.VisualizerSnapshot
 import com.example.audio.VisualizerStyle
 import com.example.data.TrackEntity
+import com.example.ui.components.CachedAlbumThumb
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.components.InteractiveAudioVisualizerHost
@@ -111,6 +120,9 @@ fun NowPlayingOverlay(
     playback: PlaybackEngineState,
     visualizerFlow: StateFlow<VisualizerSnapshot>,
     visualizerStyle: VisualizerStyle,
+    visualizerEnabled: Boolean,
+    enabledVisualizerStyles: Set<VisualizerStyle>,
+    queueCount: Int,
     shuffleEnabled: Boolean,
     repeatMode: RepeatMode,
     onClose: () -> Unit,
@@ -125,6 +137,7 @@ fun NowPlayingOverlay(
     onSetSpeed: (Float) -> Unit,
     onAdjustBpm: (Float) -> Unit,
     onCycleVisualizer: () -> Unit,
+    onOpenQueue: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenDiagnostics: () -> Unit
 ) {
@@ -187,6 +200,23 @@ fun NowPlayingOverlay(
                     )
                 }
                 Row {
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("open_queue_button")) {
+                        BadgedBox(
+                            badge = {
+                                if (queueCount > 0) {
+                                    Badge(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                                        Text(if (queueCount > 99) "99+" else queueCount.toString())
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = stringResource(R.string.cd_queue),
+                                tint = if (queueCount > 0) accent else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     IconButton(onClick = onOpenDiagnostics, modifier = Modifier.testTag("open_diagnostics_button")) {
                         Icon(
                             if (track.usedFallbackRepair) Icons.Rounded.AutoFixHigh else Icons.Rounded.Info,
@@ -206,43 +236,89 @@ fun NowPlayingOverlay(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Interactive Audio Visualizer (tap = style, 2x tap = play/pause, swipe ←/→ = next/prev)
-            InteractiveAudioVisualizerHost(
-                visualizerFlow = visualizerFlow,
-                visualizerStyle = visualizerStyle,
-                isPlaying = playback.isPlaying,
-                soundMode = playback.soundMode,
-                onCycleStyle = onCycleVisualizer,
-                onDoubleTapPlayPause = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onTogglePlay()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(210.dp)
-                    .graphicsLayer { translationX = visDragX * 0.35f }
-                    .pointerInput(onPrev, onNext, swipeThresholdPx) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                if (visDragX <= -swipeThresholdPx) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onNext()
-                                } else if (visDragX >= swipeThresholdPx) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onPrev()
-                                }
-                                visDragX = 0f
-                            },
-                            onDragCancel = { visDragX = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                visDragX = (visDragX + dragAmount).coerceIn(-200f, 200f)
+            val showVisualizer = visualizerEnabled && enabledVisualizerStyles.isNotEmpty()
+            val swipeGesturesModifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .graphicsLayer { translationX = visDragX * 0.35f }
+                .pointerInput(onPrev, onNext, swipeThresholdPx) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (visDragX <= -swipeThresholdPx) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onNext()
+                            } else if (visDragX >= swipeThresholdPx) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onPrev()
                             }
+                            visDragX = 0f
+                        },
+                        onDragCancel = { visDragX = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            visDragX = (visDragX + dragAmount).coerceIn(-200f, 200f)
+                        }
+                    )
+                }
+
+            if (showVisualizer) {
+                val safeStyle = if (visualizerStyle in enabledVisualizerStyles) {
+                    visualizerStyle
+                } else {
+                    VisualizerStyle.entries.firstOrNull { it in enabledVisualizerStyles } ?: visualizerStyle
+                }
+                InteractiveAudioVisualizerHost(
+                    visualizerFlow = visualizerFlow,
+                    visualizerStyle = safeStyle,
+                    isPlaying = playback.isPlaying,
+                    soundMode = playback.soundMode,
+                    onCycleStyle = onCycleVisualizer,
+                    onDoubleTapPlayPause = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onTogglePlay()
+                    },
+                    modifier = swipeGesturesModifier
+                )
+            } else {
+                // Static low-overhead album art card when visualizer is turned OFF in Settings
+                Box(
+                    modifier = swipeGesturesModifier
+                        .clip(RoundedCornerShape(24.dp))
+                        .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
+                        .pointerInput(onTogglePlay) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onTogglePlay()
+                                }
+                            )
+                        }
+                        .testTag("static_album_cover"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CachedAlbumThumb(modifier = Modifier.fillMaxSize())
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(10.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.Black.copy(alpha = 0.55f))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Visualizer Off",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.85f)
                         )
                     }
-            )
+                }
+            }
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Swipe ←/→ change track · Double-tap play/pause",
+                text = if (showVisualizer) {
+                    "Tap style · Swipe ←/→ change track · Double-tap play/pause"
+                } else {
+                    "Swipe ←/→ change track · Double-tap play/pause"
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = style.subtleText.copy(alpha = 0.78f)
             )
@@ -666,4 +742,127 @@ fun TrackDiagnosticsDialog(
             }
         }
     )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun QueueBottomSheet(
+    queue: List<TrackEntity>,
+    onPlayAt: (Int) -> Unit,
+    onRemoveAt: (Int) -> Unit,
+    onClearAll: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = accent)
+                    Text("Up Next Queue (${queue.size})", style = MaterialTheme.typography.titleLarge)
+                }
+                if (queue.isNotEmpty()) {
+                    TextButton(
+                        onClick = onClearAll,
+                        modifier = Modifier.testTag("clear_queue_button")
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Clear")
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (queue.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = null,
+                            tint = accent.copy(alpha = 0.65f),
+                            modifier = Modifier.size(36.dp)
+                        )
+                        Text("Queue is empty", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Swipe right on any track in Library to queue it next.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = style.subtleText,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(queue, key = { idx, t -> "${t.id}_$idx" }) { idx, track ->
+                        GlassCard(
+                            onClick = { onPlayAt(idx) },
+                            contentPadding = PaddingValues(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("queue_item_$idx")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = accent,
+                                    modifier = Modifier.width(24.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${track.author} · ${track.format}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = style.subtleText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemoveAt(idx) },
+                                    modifier = Modifier.testTag("remove_queue_item_$idx")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = stringResource(R.string.cd_remove_queue),
+                                        tint = style.subtleText,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

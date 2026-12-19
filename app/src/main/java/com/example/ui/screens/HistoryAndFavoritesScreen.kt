@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -8,15 +11,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -32,7 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PlayHistoryEntity
 import com.example.data.TrackEntity
@@ -47,10 +57,13 @@ import java.util.Locale
 fun HistoryAndFavoritesScreen(
     history: List<PlayHistoryEntity>,
     favorites: List<TrackEntity>,
+    mostPlayed: List<TrackEntity>,
+    allTracks: List<TrackEntity>,
     currentTrackId: Long?,
     isPlaying: Boolean,
     onPlayHistoryItem: (PlayHistoryEntity) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
+    onAddToQueue: (TrackEntity) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onClearHistory: () -> Unit,
     contentBottomPadding: PaddingValues
@@ -59,6 +72,15 @@ fun HistoryAndFavoritesScreen(
     val accent = style.accentColor
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = History, 1 = Favorites
     val dateFmt = remember { SimpleDateFormat("MMM d · HH:mm", Locale.getDefault()) }
+
+    val totalPlays = remember(allTracks) { allTracks.sumOf { it.playCount } }
+    val topAlbum = remember(allTracks) {
+        allTracks.filter { it.playCount > 0 && it.album.isNotBlank() }
+            .groupBy { it.album }
+            .mapValues { (_, list) -> list.sumOf { it.playCount } }
+            .maxByOrNull { it.value }
+            ?.key
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -74,7 +96,7 @@ fun HistoryAndFavoritesScreen(
                     style = MaterialTheme.typography.displaySmall
                 )
                 Text(
-                    if (selectedTab == 0) "${history.size} played entries" else "${favorites.size} loved tracks",
+                    if (selectedTab == 0) "${history.size} played entries · $totalPlays total plays" else "${favorites.size} loved tracks",
                     style = MaterialTheme.typography.bodySmall,
                     color = style.subtleText
                 )
@@ -119,6 +141,15 @@ fun HistoryAndFavoritesScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (selectedTab == 0) {
+                item(key = "most_played_card") {
+                    MostPlayedCard(
+                        mostPlayed = mostPlayed.take(5),
+                        totalPlays = totalPlays,
+                        topAlbum = topAlbum,
+                        onPlayTrack = onPlayTrack
+                    )
+                }
+
                 if (history.isEmpty()) {
                     item {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -202,8 +233,137 @@ fun HistoryAndFavoritesScreen(
                             isActive = track.id == currentTrackId,
                             isPlaying = track.id == currentTrackId && isPlaying,
                             onClick = { onPlayTrack(track) },
+                            onSwipeAddToQueue = { onAddToQueue(track) },
                             onToggleFavorite = { onToggleFavorite(track) }
                         )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MostPlayedCard(
+    mostPlayed: List<TrackEntity>,
+    totalPlays: Int,
+    topAlbum: String?,
+    onPlayTrack: (TrackEntity) -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+    val maxCount = mostPlayed.maxOfOrNull { it.playCount }?.coerceAtLeast(1) ?: 1
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth().testTag("most_played_card"),
+        borderAccent = accent.copy(alpha = 0.5f),
+        contentPadding = PaddingValues(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column {
+                    Text("Most Played · On Repeat", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = buildString {
+                            append("$totalPlays total play(s)")
+                            if (!topAlbum.isNullOrBlank()) append(" · Top: $topAlbum")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.subtleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (mostPlayed.isEmpty()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                "Songs you replay most often will be ranked here automatically.",
+                style = MaterialTheme.typography.bodySmall,
+                color = style.subtleText
+            )
+        } else {
+            Spacer(modifier = Modifier.height(12.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                mostPlayed.forEachIndexed { idx, track ->
+                    val fraction = (track.playCount.toFloat() / maxCount.toFloat()).coerceIn(0.08f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onPlayTrack(track) }
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                            .testTag("most_played_row_${track.id}"),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "#${idx + 1}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = accent
+                            )
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${track.playCount}x",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = accent
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(fraction)
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(accent, MaterialTheme.colorScheme.secondary)
+                                        )
+                                    )
+                            )
+                        }
                     }
                 }
             }

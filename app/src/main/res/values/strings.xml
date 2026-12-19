@@ -25,4 +25,10 @@
     <string name="nav_discover">World</string>
     <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
+    <string name="cd_queue">Open playback queue</string>
+    <string name="cd_add_to_queue">Add to queue</string>
+    <string name="cd_manage_albums">Manage track albums</string>
+    <string name="cd_favorite_album">Toggle liked album</string>
+    <string name="cd_remove_queue">Remove from queue</string>
+    <string name="cd_world_account">Note Block World account</string>
 </resources>

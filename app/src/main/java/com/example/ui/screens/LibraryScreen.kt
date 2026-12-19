@@ -22,10 +22,13 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.DriveFileMove
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -34,12 +37,13 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -72,7 +76,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.AudioFileFormat
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.data.AlbumEntity
+import com.example.data.TrackAlbumCrossRef
 import com.example.data.TrackEntity
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
@@ -84,6 +92,8 @@ import kotlin.math.roundToInt
 fun LibraryScreen(
     tracks: List<TrackEntity>,
     albums: List<AlbumEntity>,
+    trackAlbums: List<TrackAlbumCrossRef>,
+    queueCount: Int,
     currentTrackId: Long?,
     isPlaying: Boolean,
     searchQuery: String,
@@ -91,14 +101,14 @@ fun LibraryScreen(
     onSearchChange: (String) -> Unit,
     onFilterChange: (String) -> Unit,
     onPlayTrack: (TrackEntity) -> Unit,
-    onToggleTrackPlayback: (TrackEntity) -> Unit = onPlayTrack,
-    onNextTrack: () -> Unit = {},
+    onAddToQueue: (TrackEntity) -> Unit,
     onToggleFavorite: (TrackEntity) -> Unit,
     onDeleteTrack: (TrackEntity) -> Unit,
-    onMoveToAlbum: (TrackEntity, String) -> Unit,
+    onSetTrackAlbums: (TrackEntity, Set<String>) -> Unit,
     onConvertExport: (TrackEntity) -> Unit,
     onImportClick: () -> Unit,
     onOpenEqualizer: () -> Unit,
+    onOpenQueue: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
     val style = LocalNoteCraftStyle.current
@@ -144,12 +154,29 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "${tracks.size} tracks · Swipe → Play/Pause · ← Next",
+                        text = "${tracks.size} tracks · Swipe → Queue · ← Albums",
                         style = MaterialTheme.typography.bodySmall,
                         color = style.subtleText
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("library_queue_button")) {
+                        BadgedBox(
+                            badge = {
+                                if (queueCount > 0) {
+                                    Badge(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                                        Text(if (queueCount > 99) "99+" else queueCount.toString())
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                Icons.AutoMirrored.Rounded.QueueMusic,
+                                contentDescription = stringResource(R.string.cd_queue),
+                                tint = accent
+                            )
+                        }
+                    }
                     IconButton(onClick = onOpenEqualizer, modifier = Modifier.testTag("library_eq_button")) {
                         Icon(
                             Icons.Rounded.Equalizer,
@@ -288,8 +315,8 @@ fun LibraryScreen(
                     isActive = track.id == currentTrackId,
                     isPlaying = track.id == currentTrackId && isPlaying,
                     onClick = { onPlayTrack(track) },
-                    onSwipeTogglePlay = { onToggleTrackPlayback(track) },
-                    onSwipeNext = onNextTrack,
+                    onSwipeAddToQueue = { onAddToQueue(track) },
+                    onSwipeAddToAlbums = { trackForAlbumPicker = track },
                     onToggleFavorite = { onToggleFavorite(track) },
                     onMoveToAlbum = { trackForAlbumPicker = track },
                     onConvertExport = { onConvertExport(track) },
@@ -300,36 +327,162 @@ fun LibraryScreen(
     }
 
     trackForAlbumPicker?.let { selected ->
-        val albumNames = (albums.map { it.name } + listOf("Favorites", "Imported", "Note Block World")).distinct().sorted()
-        AlertDialog(
-            onDismissRequest = { trackForAlbumPicker = null },
-            title = { Text("Move to Album") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    albumNames.forEach { name ->
+        val initialAlbums = remember(selected.id, trackAlbums) {
+            val mapped = trackAlbums.filter { it.trackId == selected.id }.map { it.albumName }.toSet()
+            if (mapped.isNotEmpty()) mapped
+            else if (selected.album.isNotBlank() && selected.album != "Uncategorized") setOf(selected.album)
+            else emptySet()
+        }
+        val availableNames = remember(albums, trackAlbums, tracks) {
+            (albums.map { it.name } +
+                trackAlbums.map { it.albumName } +
+                tracks.map { it.album }.filter { it.isNotBlank() && it != "Uncategorized" } +
+                listOf("Favorites", "Imported", "Note Block World"))
+                .distinct()
+                .sorted()
+        }
+        MultiAlbumPickerDialog(
+            trackTitle = selected.title,
+            availableAlbums = availableNames,
+            initialSelected = initialAlbums,
+            onConfirm = { chosen ->
+                onSetTrackAlbums(selected, chosen)
+                trackForAlbumPicker = null
+            },
+            onDismiss = { trackForAlbumPicker = null }
+        )
+    }
+}
+
+@Composable
+fun MultiAlbumPickerDialog(
+    trackTitle: String,
+    availableAlbums: List<String>,
+    initialSelected: Set<String>,
+    onConfirm: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+    var allNames by remember(availableAlbums, initialSelected) {
+        mutableStateOf((availableAlbums + initialSelected).distinct().sorted())
+    }
+    var selectedSet by remember(initialSelected) { mutableStateOf(initialSelected) }
+    var newAlbumInput by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column {
+                Text("Add to Albums")
+                Text(
+                    text = trackTitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Select one or more albums, then tap Confirm.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newAlbumInput,
+                        onValueChange = { newAlbumInput = it },
+                        placeholder = { Text("New album...") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("multi_album_new_input")
+                    )
+                    IconButton(
+                        onClick = {
+                            val trimmed = newAlbumInput.trim()
+                            if (trimmed.isNotEmpty()) {
+                                allNames = (allNames + trimmed).distinct().sorted()
+                                selectedSet = selectedSet + trimmed
+                                newAlbumInput = ""
+                            }
+                        },
+                        modifier = Modifier.testTag("multi_album_add_button")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = stringResource(R.string.cd_add_album), tint = accent)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    allNames.forEach { name ->
+                        val checked = name in selectedSet
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(12.dp))
+                                .background(if (checked) accent.copy(alpha = 0.12f) else Color.Transparent)
                                 .clickable {
-                                    onMoveToAlbum(selected, name)
-                                    trackForAlbumPicker = null
+                                    selectedSet = if (checked) selectedSet - name else selectedSet + name
                                 }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("album_checkbox_${name.lowercase().replace(' ', '_')}"),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(name, style = MaterialTheme.typography.bodyLarge)
+                            Checkbox(
+                                checked = checked,
+                                onCheckedChange = { isChecked ->
+                                    selectedSet = if (isChecked) selectedSet + name else selectedSet - name
+                                }
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                tint = if (checked) accent else style.subtleText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { trackForAlbumPicker = null }) { Text("Cancel") }
             }
-        )
-    }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(selectedSet) },
+                modifier = Modifier.testTag("multi_album_confirm_button")
+            ) {
+                Text("Confirm (${selectedSet.size})")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("multi_album_close_button")
+            ) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Close")
+            }
+        }
+    )
 }
 
 @Composable
@@ -339,8 +492,8 @@ fun TrackListRow(
     isPlaying: Boolean,
     onClick: () -> Unit,
     onToggleFavorite: () -> Unit,
-    onSwipeTogglePlay: (() -> Unit)? = null,
-    onSwipeNext: (() -> Unit)? = null,
+    onSwipeAddToQueue: (() -> Unit)? = null,
+    onSwipeAddToAlbums: (() -> Unit)? = null,
     onMoveToAlbum: (() -> Unit)? = null,
     onConvertExport: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null
@@ -352,57 +505,69 @@ fun TrackListRow(
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val rowSwipeModifier = if (onSwipeTogglePlay != null || onSwipeNext != null) {
-        Modifier.pointerInput(track.id, onSwipeTogglePlay, onSwipeNext, thresholdPx) {
+    val rowSwipeModifier = if (onSwipeAddToQueue != null || onSwipeAddToAlbums != null) {
+        Modifier.pointerInput(track.id, onSwipeAddToQueue, onSwipeAddToAlbums, thresholdPx) {
             detectHorizontalDragGestures(
                 onDragEnd = {
-                    if (dragOffsetX >= thresholdPx && onSwipeTogglePlay != null) {
+                    if (dragOffsetX >= thresholdPx && onSwipeAddToQueue != null) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSwipeTogglePlay()
-                    } else if (dragOffsetX <= -thresholdPx && onSwipeNext != null) {
+                        onSwipeAddToQueue()
+                    } else if (dragOffsetX <= -thresholdPx && onSwipeAddToAlbums != null) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSwipeNext()
+                        onSwipeAddToAlbums()
                     }
                     dragOffsetX = 0f
                 },
                 onDragCancel = { dragOffsetX = 0f },
                 onHorizontalDrag = { _, dragAmount ->
-                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-160f, 160f)
+                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-180f, 180f)
                 }
             )
         }
     } else Modifier
 
     Box(modifier = Modifier.fillMaxWidth()) {
-        if (dragOffsetX > 10f) {
+        if (dragOffsetX > 10f && onSwipeAddToQueue != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(accent.copy(alpha = 0.18f))
+                    .background(accent.copy(alpha = 0.22f))
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
-                Icon(
-                    imageVector = if (isActive && isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = null,
-                    tint = accent
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = null,
+                        tint = accent
+                    )
+                    Text("Queue", style = MaterialTheme.typography.labelLarge, color = accent)
+                }
             }
-        } else if (dragOffsetX < -10f) {
+        } else if (dragOffsetX < -10f && onSwipeAddToAlbums != null) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.18f))
+                    .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.22f))
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.SkipNext,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.secondary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("Albums", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary
+                    )
+                }
             }
         }
 
@@ -490,7 +655,7 @@ fun TrackListRow(
                     modifier = Modifier.size(20.dp)
                 )
             }
-            if (onMoveToAlbum != null || onConvertExport != null || onDelete != null) {
+            if (onSwipeAddToQueue != null || onMoveToAlbum != null || onConvertExport != null || onDelete != null) {
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(
@@ -504,10 +669,20 @@ fun TrackListRow(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
+                        if (onSwipeAddToQueue != null) {
+                            DropdownMenuItem(
+                                text = { Text("Add to Queue") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onSwipeAddToQueue()
+                                }
+                            )
+                        }
                         if (onMoveToAlbum != null) {
                             DropdownMenuItem(
-                                text = { Text("Move to Album") },
-                                leadingIcon = { Icon(Icons.Rounded.DriveFileMove, contentDescription = null) },
+                                text = { Text("Add to Albums") },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     onMoveToAlbum()

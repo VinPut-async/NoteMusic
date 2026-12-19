@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.annotation.SuppressLint
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -23,9 +24,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -71,10 +75,13 @@ fun DiscoverWorldScreen(
     query: String,
     worldState: WorldSearchState,
     downloadingIds: Set<String>,
+    isSignedIn: Boolean,
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
     onDownloadSong: (WorldSongResult) -> Unit,
     onDownloadUrl: (String, String?) -> Unit,
+    onNavigateToSettingsSignIn: () -> Unit,
+    onSessionCookiesUpdated: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
     val style = LocalNoteCraftStyle.current
@@ -109,11 +116,23 @@ fun DiscoverWorldScreen(
                     color = style.subtleText
                 )
             }
-            IconButton(
-                onClick = { showUrlDialog = true },
-                modifier = Modifier.testTag("world_direct_url_button")
-            ) {
-                Icon(Icons.Rounded.Link, contentDescription = "Download from direct URL", tint = accent)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onNavigateToSettingsSignIn,
+                    modifier = Modifier.testTag("world_account_button")
+                ) {
+                    Icon(
+                        imageVector = if (isSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                        contentDescription = stringResource(R.string.cd_world_account),
+                        tint = if (isSignedIn) accent else style.subtleText
+                    )
+                }
+                IconButton(
+                    onClick = { showUrlDialog = true },
+                    modifier = Modifier.testTag("world_direct_url_button")
+                ) {
+                    Icon(Icons.Rounded.Link, contentDescription = "Download from direct URL", tint = accent)
+                }
             }
         }
 
@@ -183,6 +202,65 @@ fun DiscoverWorldScreen(
                         }
                     }
                 }
+                is WorldSearchState.AuthRequired -> {
+                    LazyColumn(
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        item {
+                            GlassCard(
+                                modifier = Modifier.fillMaxWidth().testTag("world_auth_required_card"),
+                                borderAccent = accent.copy(alpha = 0.6f)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Login, contentDescription = null, tint = accent)
+                                        Text("Sign In to noteblock.world", style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Text(
+                                        worldState.message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = style.subtleText
+                                    )
+                                    Text(
+                                        "Supports Google, GitHub, or Epic Games on the official noteblock.world login page.",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = accent
+                                    )
+                                    Button(
+                                        onClick = onNavigateToSettingsSignIn,
+                                        modifier = Modifier.fillMaxWidth().testTag("world_go_settings_signin_button")
+                                    ) {
+                                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Open Settings to Sign In")
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = { activeTab = 1 },
+                                            modifier = Modifier.weight(1f).testTag("switch_to_browser_button")
+                                        ) {
+                                            Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Live Browser")
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onSearch(query) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text("Retry")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 is WorldSearchState.Error -> {
                     LazyColumn(
                         contentPadding = PaddingValues(16.dp),
@@ -193,7 +271,7 @@ fun DiscoverWorldScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Icon(Icons.Rounded.Public, contentDescription = null, tint = accent)
-                                        Text("Open Live Browser", style = MaterialTheme.typography.titleMedium)
+                                        Text("Connection Notice", style = MaterialTheme.typography.titleMedium)
                                     }
                                     Text(
                                         worldState.message,
@@ -202,18 +280,23 @@ fun DiscoverWorldScreen(
                                     )
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
-                                            onClick = { activeTab = 1 },
-                                            modifier = Modifier.testTag("switch_to_browser_button")
+                                            onClick = onNavigateToSettingsSignIn,
+                                            modifier = Modifier.testTag("error_go_settings_signin_button")
                                         ) {
-                                            Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Browse noteblock.world")
+                                            Text("Sign In (Settings)")
                                         }
-                                        OutlinedButton(onClick = { onSearch(query) }) {
-                                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        OutlinedButton(onClick = { activeTab = 1 }) {
+                                            Icon(Icons.Rounded.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Retry")
+                                            Text("Live Web")
                                         }
+                                    }
+                                    TextButton(onClick = { onSearch(query) }) {
+                                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Retry Direct Songs")
                                     }
                                 }
                             }
@@ -225,6 +308,13 @@ fun DiscoverWorldScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        item {
+                            Text(
+                                text = "${worldState.sourceNote} · ${worldState.songs.size} song(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = accent
+                            )
+                        }
                         items(worldState.songs, key = { it.id }) { song ->
                             val isDownloading = song.id in downloadingIds
                             GlassCard(modifier = Modifier.fillMaxWidth()) {
@@ -307,12 +397,20 @@ fun DiscoverWorldScreen(
                             settings.databaseEnabled = true
                             settings.loadWithOverviewMode = true
                             settings.useWideViewPort = true
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     browserProgress = newProgress
                                 }
                             }
                             webViewClient = object : WebViewClient() {
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    super.onPageFinished(view, url)
+                                    CookieManager.getInstance().flush()
+                                    onSessionCookiesUpdated()
+                                }
+
                                 override fun shouldOverrideUrlLoading(
                                     view: WebView?,
                                     request: WebResourceRequest?

@@ -28,6 +28,7 @@ import com.example.data.PlayHistoryEntity
 import com.example.data.SettingsRepository
 import com.example.data.ThemeMode
 import com.example.data.ThemeStyle
+import com.example.data.TrackAlbumCrossRef
 import com.example.data.TrackEntity
 import com.example.data.UserSettings
 import com.example.data.WorldSearchState
@@ -63,6 +64,9 @@ data class NoteCraftUiState(
     val isNowPlayingOpen: Boolean = false,
     val isEqualizerOpen: Boolean = false,
     val isDiagnosticsOpen: Boolean = false,
+    val isQueueOpen: Boolean = false,
+    val openWorldSignInSheet: Boolean = false,
+    val queue: List<TrackEntity> = emptyList(),
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val worldQuery: String = "",
@@ -88,10 +92,16 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     val favorites: StateFlow<List<TrackEntity>> = libraryRepo.favoriteTracks
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val mostPlayed: StateFlow<List<TrackEntity>> = libraryRepo.mostPlayedTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val history: StateFlow<List<PlayHistoryEntity>> = libraryRepo.playHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val albums: StateFlow<List<AlbumEntity>> = libraryRepo.customAlbums
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val trackAlbums: StateFlow<List<TrackAlbumCrossRef>> = libraryRepo.trackAlbums
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val settings: StateFlow<UserSettings> = settingsRepo.settings
@@ -123,6 +133,22 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             val firstTrack = libraryRepo.allTracks.first().firstOrNull()
             if (firstTrack != null) {
                 loadTrack(firstTrack, autoPlay = false, recordToHistory = false)
+            }
+            // Refresh cookie-backed world session status quietly on startup
+            if (worldRepo.hasSessionCookie() && !saved.worldSignedIn) {
+                settingsRepo.setWorldSession(true, "Web Session")
+            }
+        }
+
+        // Stop visualizer thread pushes whenever visualizer is disabled or Now Playing is closed
+        viewModelScope.launch {
+            combine(
+                _uiState.map { it.isNowPlayingOpen }.distinctUntilChanged(),
+                settings.map { it.visualizerEnabled && it.enabledVisualizerStyles.isNotEmpty() }.distinctUntilChanged()
+            ) { nowPlayingOpen, visAllowed ->
+                nowPlayingOpen && visAllowed
+            }.distinctUntilChanged().collect { shouldEmit ->
+                engine.setVisualizerVisible(shouldEmit)
             }
         }
 
@@ -175,7 +201,8 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setNowPlayingOpen(open: Boolean) {
-        engine.setVisualizerVisible(open)
+        val s = settings.value
+        engine.setVisualizerVisible(open && s.visualizerEnabled && s.enabledVisualizerStyles.isNotEmpty())
         _uiState.update { it.copy(isNowPlayingOpen = open) }
     }
 
@@ -189,6 +216,18 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDiagnosticsOpen(open: Boolean) {
         _uiState.update { it.copy(isDiagnosticsOpen = open) }
+    }
+
+    fun setQueueOpen(open: Boolean) {
+        _uiState.update { it.copy(isQueueOpen = open) }
+    }
+
+    fun openSettingsForWorldSignIn() {
+        _uiState.update { it.copy(currentDestination = MainDestination.SETTINGS, openWorldSignInSheet = true) }
+    }
+
+    fun consumeOpenWorldSignInSheet() {
+        _uiState.update { it.copy(openWorldSignInSheet = false) }
     }
 
     fun setDraggingOver(dragging: Boolean) {
@@ -252,7 +291,56 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun seekToMs(ms: Long) = engine.seekToMs(ms)
 
+    // --- Playback Queue ---
+    fun addToQueue(track: TrackEntity) {
+        _uiState.update { state ->
+            state.copy(
+                queue = state.queue + track,
+                statusMessage = "Added \"${track.title}\" to queue (${state.queue.size + 1})"
+            )
+        }
+    }
+
+    fun removeFromQueue(index: Int) {
+        _uiState.update { state ->
+            if (index !in state.queue.indices) state
+            else state.copy(queue = state.queue.toMutableList().apply { removeAt(index) })
+        }
+    }
+
+    fun playFromQueue(index: Int) {
+        val currentQueue = _uiState.value.queue
+        if (index !in currentQueue.indices) return
+        val target = currentQueue[index]
+        _uiState.update { state ->
+            val updated = state.queue.toMutableList().apply { removeAt(index) }
+            state.copy(queue = updated)
+        }
+        playTrack(target)
+    }
+
+    fun clearQueue() {
+        _uiState.update { it.copy(queue = emptyList(), statusMessage = "Queue cleared.") }
+    }
+
+    private fun popNextQueued(): TrackEntity? {
+        var popped: TrackEntity? = null
+        _uiState.update { state ->
+            if (state.queue.isNotEmpty()) {
+                popped = state.queue.first()
+                state.copy(queue = state.queue.drop(1))
+            } else {
+                state
+            }
+        }
+        return popped
+    }
+
     fun skipNext() {
+        popNextQueued()?.let { queued ->
+            playTrack(queued)
+            return
+        }
         val list = tracks.value
         if (list.isEmpty()) return
         val current = _uiState.value.currentTrack
@@ -280,6 +368,14 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun handleTrackCompleted() {
         val current = _uiState.value.currentTrack ?: return
+        if (_uiState.value.repeatMode == RepeatMode.ONE) {
+            loadTrack(current, autoPlay = true, recordToHistory = true)
+            return
+        }
+        popNextQueued()?.let { queued ->
+            loadTrack(queued, autoPlay = true, recordToHistory = true)
+            return
+        }
         when (_uiState.value.repeatMode) {
             RepeatMode.ONE -> loadTrack(current, autoPlay = true, recordToHistory = true)
             RepeatMode.ALL -> skipNext()
@@ -332,8 +428,12 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun cycleVisualizerStyle() {
-        val entries = VisualizerStyle.entries
-        val next = entries[(settings.value.visualizerStyle.ordinal + 1) % entries.size]
+        val s = settings.value
+        if (!s.visualizerEnabled) return
+        val enabled = VisualizerStyle.entries.filter { it in s.enabledVisualizerStyles }
+        if (enabled.isEmpty()) return
+        val currentIdx = enabled.indexOf(s.visualizerStyle)
+        val next = enabled[(currentIdx + 1) % enabled.size]
         viewModelScope.launch { settingsRepo.setVisualizerStyle(next) }
     }
 
@@ -379,7 +479,28 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             if (_uiState.value.currentTrack?.id == track.id) {
                 _uiState.update { it.copy(currentTrack = track.copy(album = albumName)) }
             }
-            _uiState.update { it.copy(statusMessage = "Moved to \"$albumName\".") }
+            _uiState.update { it.copy(statusMessage = "Added to \"$albumName\".") }
+        }
+    }
+
+    fun setTrackAlbums(track: TrackEntity, albumNames: Set<String>) {
+        viewModelScope.launch {
+            val primary = libraryRepo.setTrackAlbums(track.id, albumNames)
+            if (_uiState.value.currentTrack?.id == track.id) {
+                _uiState.update { it.copy(currentTrack = track.copy(album = primary)) }
+            }
+            val msg = if (albumNames.isEmpty()) {
+                "Removed \"${track.title}\" from albums."
+            } else {
+                "Saved \"${track.title}\" to ${albumNames.size} album(s)."
+            }
+            _uiState.update { it.copy(statusMessage = msg) }
+        }
+    }
+
+    fun toggleAlbumFavorite(albumName: String, currentlyFavorite: Boolean) {
+        viewModelScope.launch {
+            libraryRepo.toggleAlbumFavorite(albumName, currentlyFavorite)
         }
     }
 
@@ -389,6 +510,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                 engine.stopAndRelease()
                 _uiState.update { it.copy(currentTrack = null, currentSequence = null, isNowPlayingOpen = false) }
             }
+            _uiState.update { state -> state.copy(queue = state.queue.filterNot { it.id == track.id }) }
             libraryRepo.deleteTrack(track)
             _uiState.update { it.copy(statusMessage = "Removed \"${track.title}\".") }
         }
@@ -471,8 +593,44 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     fun searchNoteBlockWorld(query: String = _uiState.value.worldQuery) {
         viewModelScope.launch {
             _uiState.update { it.copy(worldState = WorldSearchState.Loading) }
-            val result = worldRepo.searchSongs(query)
+            val result = worldRepo.searchSongs(
+                query = query,
+                requireSignInHint = !settings.value.worldSignedIn
+            )
             _uiState.update { it.copy(worldState = result) }
+        }
+    }
+
+    fun refreshWorldSessionFromCookies(labelHint: String = "Signed in via Web", retrySearch: Boolean = true) {
+        viewModelScope.launch {
+            val hasCookie = worldRepo.hasSessionCookie()
+            if (hasCookie) {
+                settingsRepo.setWorldSession(true, labelHint)
+                if (retrySearch) {
+                    val result = worldRepo.searchSongs(_uiState.value.worldQuery, requireSignInHint = false)
+                    _uiState.update {
+                        it.copy(
+                            worldState = result,
+                            statusMessage = "noteblock.world session synced!"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun signOutWorld() {
+        viewModelScope.launch {
+            worldRepo.clearSessionCookies()
+            settingsRepo.setWorldSession(false, "")
+            _uiState.update {
+                it.copy(
+                    worldState = WorldSearchState.AuthRequired(
+                        "Signed out from noteblock.world. Sign in again in Settings to browse directly."
+                    ),
+                    statusMessage = "Signed out of noteblock.world."
+                )
+            }
         }
     }
 
@@ -546,6 +704,9 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun setFrostBlur(dp: Float) = viewModelScope.launch { settingsRepo.setFrostBlur(dp) }
     fun setAutoFallbackRepair(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoFallbackRepair(enabled) }
+    fun setVisualizerEnabled(enabled: Boolean) = viewModelScope.launch { settingsRepo.setVisualizerEnabled(enabled) }
+    fun setVisualizerStyleEnabled(style: VisualizerStyle, enabled: Boolean) =
+        viewModelScope.launch { settingsRepo.setVisualizerStyleEnabled(style, enabled) }
 
     override fun onCleared() {
         PlaybackServiceBridge.onPlayPause = null

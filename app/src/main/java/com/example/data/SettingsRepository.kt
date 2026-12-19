@@ -58,10 +58,14 @@ data class UserSettings(
     val frostBlurDp: Float = 18f,
     val defaultSoundMode: SoundEngineMode = SoundEngineMode.MINECRAFT,
     val visualizerStyle: VisualizerStyle = VisualizerStyle.BARS,
+    val visualizerEnabled: Boolean = true,
+    val enabledVisualizerStyles: Set<VisualizerStyle> = VisualizerStyle.entries.toSet(),
     val eqEnabled: Boolean = true,
     val eqPresetName: String = "Flat",
     val eqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
-    val autoFallbackRepair: Boolean = true
+    val autoFallbackRepair: Boolean = true,
+    val worldSignedIn: Boolean = false,
+    val worldAccountLabel: String = ""
 )
 
 class SettingsRepository(private val context: Context) {
@@ -75,10 +79,14 @@ class SettingsRepository(private val context: Context) {
         val FROST_BLUR = floatPreferencesKey("frost_blur_dp")
         val SOUND_MODE = stringPreferencesKey("default_sound_mode")
         val VISUALIZER = stringPreferencesKey("visualizer_style")
+        val VISUALIZER_ENABLED = booleanPreferencesKey("visualizer_enabled")
+        val ENABLED_VISUALIZER_STYLES = stringPreferencesKey("enabled_visualizer_styles")
         val EQ_ENABLED = booleanPreferencesKey("eq_enabled")
         val EQ_PRESET = stringPreferencesKey("eq_preset")
         val EQ_BANDS = stringPreferencesKey("eq_bands_csv")
         val AUTO_FALLBACK = booleanPreferencesKey("auto_fallback_repair")
+        val WORLD_SIGNED_IN = booleanPreferencesKey("world_signed_in")
+        val WORLD_ACCOUNT_LABEL = stringPreferencesKey("world_account_label")
     }
 
     val settings: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -87,6 +95,17 @@ class SettingsRepository(private val context: Context) {
             ?.mapNotNull { it.toFloatOrNull() }
             ?.takeIf { it.size == 5 }
             ?: listOf(0f, 0f, 0f, 0f, 0f)
+
+        val rawStyles = prefs[Keys.ENABLED_VISUALIZER_STYLES]
+        val enabledStyles = if (rawStyles == null) {
+            VisualizerStyle.entries.toSet()
+        } else if (rawStyles.isBlank()) {
+            emptySet()
+        } else {
+            rawStyles.split(",")
+                .mapNotNull { name -> VisualizerStyle.entries.firstOrNull { it.name == name } }
+                .toSet()
+        }
 
         UserSettings(
             themeStyle = enumOrDefault(prefs[Keys.THEME_STYLE], ThemeStyle.FROST_GLASS),
@@ -98,10 +117,14 @@ class SettingsRepository(private val context: Context) {
             frostBlurDp = prefs[Keys.FROST_BLUR] ?: 18f,
             defaultSoundMode = enumOrDefault(prefs[Keys.SOUND_MODE], SoundEngineMode.MINECRAFT),
             visualizerStyle = enumOrDefault(prefs[Keys.VISUALIZER], VisualizerStyle.BARS),
+            visualizerEnabled = prefs[Keys.VISUALIZER_ENABLED] ?: true,
+            enabledVisualizerStyles = enabledStyles,
             eqEnabled = prefs[Keys.EQ_ENABLED] ?: true,
             eqPresetName = prefs[Keys.EQ_PRESET] ?: "Flat",
             eqGainsDb = gains,
-            autoFallbackRepair = prefs[Keys.AUTO_FALLBACK] ?: true
+            autoFallbackRepair = prefs[Keys.AUTO_FALLBACK] ?: true,
+            worldSignedIn = prefs[Keys.WORLD_SIGNED_IN] ?: false,
+            worldAccountLabel = prefs[Keys.WORLD_ACCOUNT_LABEL].orEmpty()
         )
     }
 
@@ -119,12 +142,43 @@ class SettingsRepository(private val context: Context) {
     suspend fun setFrostBlur(dp: Float) = context.dataStore.edit { it[Keys.FROST_BLUR] = dp.coerceIn(0f, 32f) }
     suspend fun setDefaultSoundMode(mode: SoundEngineMode) = context.dataStore.edit { it[Keys.SOUND_MODE] = mode.name }
     suspend fun setVisualizerStyle(style: VisualizerStyle) = context.dataStore.edit { it[Keys.VISUALIZER] = style.name }
+    suspend fun setVisualizerEnabled(enabled: Boolean) = context.dataStore.edit {
+        it[Keys.VISUALIZER_ENABLED] = enabled
+        if (enabled) {
+            val raw = it[Keys.ENABLED_VISUALIZER_STYLES]
+            if (raw != null && raw.isBlank()) {
+                it[Keys.ENABLED_VISUALIZER_STYLES] = VisualizerStyle.entries.joinToString(",") { s -> s.name }
+            }
+        }
+    }
+    suspend fun setVisualizerStyleEnabled(style: VisualizerStyle, enabled: Boolean) = context.dataStore.edit {
+        val current = it[Keys.ENABLED_VISUALIZER_STYLES]?.let { raw ->
+            if (raw.isBlank()) emptySet()
+            else raw.split(",").mapNotNull { name -> VisualizerStyle.entries.firstOrNull { s -> s.name == name } }.toSet()
+        } ?: VisualizerStyle.entries.toSet()
+
+        val updated = if (enabled) current + style else current - style
+        it[Keys.ENABLED_VISUALIZER_STYLES] = updated.joinToString(",") { s -> s.name }
+        val active = enumOrDefault(it[Keys.VISUALIZER], VisualizerStyle.BARS)
+        if (updated.isEmpty()) {
+            it[Keys.VISUALIZER_ENABLED] = false
+        } else {
+            if (enabled) it[Keys.VISUALIZER_ENABLED] = true
+            if (active !in updated) {
+                it[Keys.VISUALIZER] = updated.first().name
+            }
+        }
+    }
     suspend fun setEqEnabled(enabled: Boolean) = context.dataStore.edit { it[Keys.EQ_ENABLED] = enabled }
     suspend fun setEq(presetName: String, gains: List<Float>) = context.dataStore.edit {
         it[Keys.EQ_PRESET] = presetName
         it[Keys.EQ_BANDS] = gains.joinToString(",")
     }
     suspend fun setAutoFallbackRepair(enabled: Boolean) = context.dataStore.edit { it[Keys.AUTO_FALLBACK] = enabled }
+    suspend fun setWorldSession(signedIn: Boolean, label: String = "") = context.dataStore.edit {
+        it[Keys.WORLD_SIGNED_IN] = signedIn
+        it[Keys.WORLD_ACCOUNT_LABEL] = if (signedIn) label else ""
+    }
 
     private inline fun <reified T : Enum<T>> enumOrDefault(raw: String?, default: T): T {
         return raw?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default

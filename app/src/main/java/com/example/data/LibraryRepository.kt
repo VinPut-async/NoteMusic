@@ -22,8 +22,10 @@ class LibraryRepository(
 ) {
     val allTracks: Flow<List<TrackEntity>> = db.trackDao().observeAllTracks()
     val favoriteTracks: Flow<List<TrackEntity>> = db.trackDao().observeFavorites()
+    val mostPlayedTracks: Flow<List<TrackEntity>> = db.trackDao().observeMostPlayed()
     val playHistory: Flow<List<PlayHistoryEntity>> = db.historyDao().observeHistory()
     val customAlbums: Flow<List<AlbumEntity>> = db.albumDao().observeAlbums()
+    val trackAlbums: Flow<List<TrackAlbumCrossRef>> = db.trackAlbumDao().observeAll()
 
     private val libraryDir: File get() = File(context.filesDir, "library").apply { mkdirs() }
     private val convertedDir: File get() = File(context.filesDir, "converted").apply { mkdirs() }
@@ -33,8 +35,8 @@ class LibraryRepository(
         val demos = StarterDemoGenerator.ensureStarterDemos(context)
         demos.forEach { demo ->
             val s = demo.sequence
-            db.albumDao().insert(AlbumEntity(demo.album, "Built-in Note Block collection"))
-            db.trackDao().insert(
+            db.albumDao().insertIfAbsent(AlbumEntity(demo.album, "Built-in Note Block collection"))
+            val id = db.trackDao().insert(
                 TrackEntity(
                     title = s.title,
                     author = s.author,
@@ -53,6 +55,9 @@ class LibraryRepository(
                     repairSummary = s.repairLog.joinToString("\n")
                 )
             )
+            if (demo.album.isNotBlank()) {
+                db.trackAlbumDao().insert(TrackAlbumCrossRef(id, demo.album))
+            }
         }
     }
 
@@ -158,6 +163,10 @@ class LibraryRepository(
         }
 
         val id = db.trackDao().insert(entity)
+        if (album.isNotBlank()) {
+            db.albumDao().insertIfAbsent(AlbumEntity(album))
+            db.trackAlbumDao().insert(TrackAlbumCrossRef(id, album))
+        }
         return entity.copy(id = id)
     }
 
@@ -185,11 +194,12 @@ class LibraryRepository(
         }
         runCatching { retriever.release() }
 
+        val resolvedAlbum = metaAlbum ?: album
         val entity = TrackEntity(
             title = metaTitle ?: fallbackTitle,
             author = metaArtist ?: format.label,
             description = "Direct audio file (${format.label})",
-            album = metaAlbum ?: album,
+            album = resolvedAlbum,
             filePath = destFile.absolutePath,
             fileName = storedFileName,
             format = format.name,
@@ -201,6 +211,10 @@ class LibraryRepository(
             sourceUrl = sourceUrl
         )
         val id = db.trackDao().insert(entity)
+        if (resolvedAlbum.isNotBlank()) {
+            db.albumDao().insertIfAbsent(AlbumEntity(resolvedAlbum))
+            db.trackAlbumDao().insert(TrackAlbumCrossRef(id, resolvedAlbum))
+        }
         return entity.copy(id = id)
     }
 
@@ -258,20 +272,49 @@ class LibraryRepository(
     }
 
     suspend fun assignAlbum(trackId: Long, albumName: String) = withContext(Dispatchers.IO) {
-        db.albumDao().insert(AlbumEntity(albumName))
-        db.trackDao().updateAlbum(trackId, albumName)
+        val trimmed = albumName.trim()
+        if (trimmed.isEmpty()) return@withContext
+        db.albumDao().insertIfAbsent(AlbumEntity(trimmed))
+        db.trackAlbumDao().insert(TrackAlbumCrossRef(trackId, trimmed))
+        db.trackDao().updateAlbum(trackId, trimmed)
+    }
+
+    suspend fun setTrackAlbums(trackId: Long, albumNames: Set<String>): String = withContext(Dispatchers.IO) {
+        val cleaned = albumNames.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        db.trackAlbumDao().deleteForTrack(trackId)
+        cleaned.forEach { name ->
+            db.albumDao().insertIfAbsent(AlbumEntity(name))
+        }
+        if (cleaned.isNotEmpty()) {
+            db.trackAlbumDao().insertAll(cleaned.map { TrackAlbumCrossRef(trackId, it) })
+        }
+        val primaryAlbum = cleaned.firstOrNull() ?: "Uncategorized"
+        db.trackDao().updateAlbum(trackId, primaryAlbum)
+        primaryAlbum
     }
 
     suspend fun createAlbum(name: String, description: String = "") = withContext(Dispatchers.IO) {
         val trimmed = name.trim()
         if (trimmed.isNotEmpty()) {
-            db.albumDao().insert(AlbumEntity(trimmed, description))
+            db.albumDao().insertIfAbsent(AlbumEntity(trimmed, description))
+        }
+    }
+
+    suspend fun toggleAlbumFavorite(albumName: String, currentlyFavorite: Boolean) = withContext(Dispatchers.IO) {
+        val trimmed = albumName.trim()
+        if (trimmed.isEmpty()) return@withContext
+        val existing = db.albumDao().getByName(trimmed)
+        if (existing == null) {
+            db.albumDao().insert(AlbumEntity(name = trimmed, isFavorite = !currentlyFavorite))
+        } else {
+            db.albumDao().setFavorite(trimmed, !currentlyFavorite)
         }
     }
 
     suspend fun deleteTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
         runCatching { File(track.filePath).delete() }
         db.historyDao().deleteForTrack(track.id)
+        db.trackAlbumDao().deleteForTrack(track.id)
         db.trackDao().deleteById(track.id)
     }
 

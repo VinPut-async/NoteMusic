@@ -44,5 +44,15 @@ data class AlbumEntity(
     @PrimaryKey val name: String,
     val description: String = "",
     val accentHex: Long = 0xFF10B981,
+    val isFavorite: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "track_albums",
+    primaryKeys = ["trackId", "albumName"]
+)
+data class TrackAlbumCrossRef(
+    val trackId: Long,
+    val albumName: String
 )

@@ -99,6 +99,7 @@ import com.example.ui.screens.EqualizerBottomSheet
 import com.example.ui.screens.HistoryAndFavoritesScreen
 import com.example.ui.screens.LibraryScreen
 import com.example.ui.screens.NowPlayingOverlay
+import com.example.ui.screens.QueueBottomSheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TrackDiagnosticsDialog
 import com.example.ui.theme.LocalNoteCraftStyle
@@ -178,8 +179,10 @@ private fun NoteCraftApp(
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val mostPlayed by viewModel.mostPlayed.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
+    val trackAlbums by viewModel.trackAlbums.collectAsStateWithLifecycle()
     val isPlaying by remember(viewModel) {
         viewModel.playbackState.map { it.isPlaying }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
@@ -398,6 +401,8 @@ private fun NoteCraftApp(
                             MainDestination.LIBRARY -> LibraryScreen(
                                 tracks = tracks,
                                 albums = albums,
+                                trackAlbums = trackAlbums,
+                                queueCount = ui.queue.size,
                                 currentTrackId = ui.currentTrack?.id,
                                 isPlaying = isPlaying,
                                 searchQuery = ui.librarySearch,
@@ -405,25 +410,29 @@ private fun NoteCraftApp(
                                 onSearchChange = viewModel::setLibrarySearch,
                                 onFilterChange = viewModel::setFormatFilter,
                                 onPlayTrack = viewModel::playTrack,
-                                onToggleTrackPlayback = viewModel::toggleTrackPlayback,
-                                onNextTrack = viewModel::skipNext,
+                                onAddToQueue = viewModel::addToQueue,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onDeleteTrack = viewModel::deleteTrack,
-                                onMoveToAlbum = viewModel::assignAlbum,
+                                onSetTrackAlbums = viewModel::setTrackAlbums,
                                 onConvertExport = viewModel::convertAndShareCurrentTrack,
                                 onImportClick = { filePicker.launch(arrayOf("*/*")) },
                                 onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
+                                onOpenQueue = { viewModel.setQueueOpen(true) },
                                 contentBottomPadding = bodyBottomPad
                             )
                             MainDestination.ALBUMS -> AlbumsScreen(
                                 tracks = tracks,
                                 albums = albums,
+                                trackAlbums = trackAlbums,
                                 selectedAlbum = ui.selectedAlbumFilter,
                                 currentTrackId = ui.currentTrack?.id,
                                 isPlaying = isPlaying,
                                 onSelectAlbum = viewModel::openAlbum,
                                 onCreateAlbum = viewModel::createAlbum,
+                                onToggleAlbumFavorite = viewModel::toggleAlbumFavorite,
                                 onPlayTrack = viewModel::playTrack,
+                                onAddToQueue = viewModel::addToQueue,
+                                onSetTrackAlbums = viewModel::setTrackAlbums,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onConvertExport = viewModel::convertAndShareCurrentTrack,
                                 onDeleteTrack = viewModel::deleteTrack,
@@ -433,25 +442,33 @@ private fun NoteCraftApp(
                                 query = ui.worldQuery,
                                 worldState = ui.worldState,
                                 downloadingIds = ui.downloadingIds,
+                                isSignedIn = settings.worldSignedIn,
                                 onQueryChange = viewModel::setWorldQuery,
                                 onSearch = viewModel::searchNoteBlockWorld,
                                 onDownloadSong = viewModel::downloadWorldSong,
                                 onDownloadUrl = viewModel::downloadDirectUrl,
+                                onNavigateToSettingsSignIn = viewModel::openSettingsForWorldSignIn,
+                                onSessionCookiesUpdated = { viewModel.refreshWorldSessionFromCookies(retrySearch = false) },
                                 contentBottomPadding = bodyBottomPad
                             )
                             MainDestination.HISTORY -> HistoryAndFavoritesScreen(
                                 history = history,
                                 favorites = favorites,
+                                mostPlayed = mostPlayed,
+                                allTracks = tracks,
                                 currentTrackId = ui.currentTrack?.id,
                                 isPlaying = isPlaying,
                                 onPlayHistoryItem = viewModel::playHistoryItem,
                                 onPlayTrack = viewModel::playTrack,
+                                onAddToQueue = viewModel::addToQueue,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onClearHistory = viewModel::clearHistory,
                                 contentBottomPadding = bodyBottomPad
                             )
                             MainDestination.SETTINGS -> SettingsScreen(
                                 settings = settings,
+                                openWorldSignInInitially = ui.openWorldSignInSheet,
+                                onConsumeWorldSignInTrigger = viewModel::consumeOpenWorldSignInSheet,
                                 onSetThemeStyle = viewModel::setThemeStyle,
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onSetAccent = viewModel::setAccent,
@@ -460,6 +477,10 @@ private fun NoteCraftApp(
                                 onPickCustomWallpaper = viewModel::setCustomWallpaper,
                                 onSetFrostBlur = viewModel::setFrostBlur,
                                 onSetAutoFallback = viewModel::setAutoFallbackRepair,
+                                onSetVisualizerEnabled = viewModel::setVisualizerEnabled,
+                                onSetVisualizerStyleEnabled = viewModel::setVisualizerStyleEnabled,
+                                onWorldSessionSynced = { label -> viewModel.refreshWorldSessionFromCookies(label, retrySearch = true) },
+                                onWorldSignOut = viewModel::signOutWorld,
                                 onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
                                 contentBottomPadding = bodyBottomPad
                             )
@@ -499,6 +520,9 @@ private fun NoteCraftApp(
                         playback = playback,
                         visualizerFlow = viewModel.visualizer,
                         visualizerStyle = settings.visualizerStyle,
+                        visualizerEnabled = settings.visualizerEnabled,
+                        enabledVisualizerStyles = settings.enabledVisualizerStyles,
+                        queueCount = ui.queue.size,
                         shuffleEnabled = ui.shuffleEnabled,
                         repeatMode = ui.repeatMode,
                         onClose = { viewModel.setNowPlayingOpen(false) },
@@ -513,6 +537,7 @@ private fun NoteCraftApp(
                         onSetSpeed = viewModel::setSpeedMultiplier,
                         onAdjustBpm = viewModel::adjustBpmBy,
                         onCycleVisualizer = viewModel::cycleVisualizerStyle,
+                        onOpenQueue = { viewModel.setQueueOpen(true) },
                         onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
                         onOpenDiagnostics = { viewModel.setDiagnosticsOpen(true) }
                     )
@@ -581,6 +606,19 @@ private fun NoteCraftApp(
                 viewModel.setDiagnosticsOpen(false)
             },
             onDismiss = { viewModel.setDiagnosticsOpen(false) }
+        )
+    }
+
+    if (ui.isQueueOpen) {
+        QueueBottomSheet(
+            queue = ui.queue,
+            onPlayAt = { idx ->
+                viewModel.playFromQueue(idx)
+                viewModel.setQueueOpen(false)
+            },
+            onRemoveAt = viewModel::removeFromQueue,
+            onClearAll = viewModel::clearQueue,
+            onDismiss = { viewModel.setQueueOpen(false) }
         )
     }
 }
