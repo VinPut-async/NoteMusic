@@ -1,0 +1,560 @@
+package com.example.ui
+
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.audio.AudioFileFormat
+import com.example.audio.EqPresets
+import com.example.audio.MediaNotificationSnapshot
+import com.example.audio.NoteCraftPlayerEngine
+import com.example.audio.ParsedSequence
+import com.example.audio.PlaybackEngineState
+import com.example.audio.PlaybackServiceBridge
+import com.example.audio.RepeatMode
+import com.example.audio.SoundEngineMode
+import com.example.audio.VisualizerSnapshot
+import com.example.audio.VisualizerStyle
+import com.example.data.AccentPalette
+import com.example.data.AlbumEntity
+import com.example.data.AppFontChoice
+import com.example.data.BuiltInWallpaper
+import com.example.data.LibraryRepository
+import com.example.data.NoteBlockWorldRepository
+import com.example.data.NoteCraftDatabase
+import com.example.data.PlayHistoryEntity
+import com.example.data.SettingsRepository
+import com.example.data.ThemeMode
+import com.example.data.ThemeStyle
+import com.example.data.TrackEntity
+import com.example.data.UserSettings
+import com.example.data.WorldSearchState
+import com.example.data.WorldSongResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+
+enum class MainDestination(val route: String) {
+    LIBRARY("library"),
+    ALBUMS("albums"),
+    DISCOVER("discover"),
+    HISTORY("history"),
+    SETTINGS("settings")
+}
+
+data class NoteCraftUiState(
+    val currentDestination: MainDestination = MainDestination.LIBRARY,
+    val librarySearch: String = "",
+    val selectedFormatFilter: String = "ALL", // ALL, NBS, MIDI, AUDIO
+    val selectedAlbumFilter: String? = null,
+    val currentTrack: TrackEntity? = null,
+    val currentSequence: ParsedSequence? = null,
+    val isNowPlayingOpen: Boolean = false,
+    val isEqualizerOpen: Boolean = false,
+    val isDiagnosticsOpen: Boolean = false,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val worldQuery: String = "",
+    val worldState: WorldSearchState = WorldSearchState.Idle,
+    val downloadingIds: Set<String> = emptySet(),
+    val statusMessage: String? = null,
+    val isDraggingOver: Boolean = false
+)
+
+class NoteCraftViewModel(application: Application) : AndroidViewModel(application) {
+    private val db = NoteCraftDatabase.getInstance(application)
+    val libraryRepo = LibraryRepository(application, db)
+    val settingsRepo = SettingsRepository(application)
+    private val worldRepo = NoteBlockWorldRepository()
+
+    private val engine = NoteCraftPlayerEngine(application) {
+        viewModelScope.launch { handleTrackCompleted() }
+    }
+
+    val tracks: StateFlow<List<TrackEntity>> = libraryRepo.allTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val favorites: StateFlow<List<TrackEntity>> = libraryRepo.favoriteTracks
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val history: StateFlow<List<PlayHistoryEntity>> = libraryRepo.playHistory
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val albums: StateFlow<List<AlbumEntity>> = libraryRepo.customAlbums
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val settings: StateFlow<UserSettings> = settingsRepo.settings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
+
+    val playbackState: StateFlow<PlaybackEngineState> = engine.state
+    val visualizer: StateFlow<VisualizerSnapshot> = engine.visualizer
+
+    private val _uiState = MutableStateFlow(NoteCraftUiState())
+    val uiState: StateFlow<NoteCraftUiState> = _uiState.asStateFlow()
+
+    init {
+        PlaybackServiceBridge.onPlayPause = { togglePlayPause() }
+        PlaybackServiceBridge.onNext = { skipNext() }
+        PlaybackServiceBridge.onPrevious = { skipPrevious() }
+        PlaybackServiceBridge.onStop = {
+            engine.pause()
+            PlaybackServiceBridge.stopService(getApplication())
+        }
+        PlaybackServiceBridge.onSeekTo = { pos -> seekToMs(pos) }
+
+        viewModelScope.launch {
+            libraryRepo.ensureSeededDemos()
+            val saved = settingsRepo.settings.first()
+            engine.setSoundMode(saved.defaultSoundMode)
+            engine.setEqEnabled(saved.eqEnabled)
+            engine.setEqGains(saved.eqGainsDb)
+            // Keep first track loaded (paused) so mini-player feels ready immediately
+            val firstTrack = libraryRepo.allTracks.first().firstOrNull()
+            if (firstTrack != null) {
+                loadTrack(firstTrack, autoPlay = false, recordToHistory = false)
+            }
+        }
+
+        // Sync foreground notification ONLY when track, play state, or engine mode changes (zero overhead!)
+        viewModelScope.launch {
+            var hasEverPlayed = false
+            combine(
+                _uiState.map { it.currentTrack }.distinctUntilChanged(),
+                engine.state.map { Triple(it.isPlaying, it.durationMs, it.soundMode) }.distinctUntilChanged()
+            ) { track, (playing, dur, mode) ->
+                if (playing) hasEverPlayed = true
+                if (track == null || (!hasEverPlayed && !playing)) {
+                    null
+                } else {
+                    val fmtTag = if (track.format == AudioFileFormat.NBS.name || track.format == AudioFileFormat.MIDI.name) {
+                        mode.label
+                    } else {
+                        track.format
+                    }
+                    MediaNotificationSnapshot(
+                        title = track.title,
+                        subtitle = "${track.author} · $fmtTag",
+                        isPlaying = playing,
+                        positionMs = engine.state.value.positionMs,
+                        durationMs = if (dur > 0L) dur else track.durationMs
+                    )
+                }
+            }.distinctUntilChanged().collect { snap ->
+                if (snap != null) {
+                    PlaybackServiceBridge.syncAndShow(getApplication(), snap)
+                }
+            }
+        }
+    }
+
+    fun navigate(dest: MainDestination) {
+        _uiState.update { it.copy(currentDestination = dest) }
+    }
+
+    fun setLibrarySearch(query: String) {
+        _uiState.update { it.copy(librarySearch = query) }
+    }
+
+    fun setFormatFilter(filter: String) {
+        _uiState.update { it.copy(selectedFormatFilter = filter) }
+    }
+
+    fun openAlbum(albumName: String?) {
+        _uiState.update { it.copy(selectedAlbumFilter = albumName) }
+    }
+
+    fun setNowPlayingOpen(open: Boolean) {
+        engine.setVisualizerVisible(open)
+        _uiState.update { it.copy(isNowPlayingOpen = open) }
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        engine.setAppForeground(foreground)
+    }
+
+    fun setEqualizerOpen(open: Boolean) {
+        _uiState.update { it.copy(isEqualizerOpen = open) }
+    }
+
+    fun setDiagnosticsOpen(open: Boolean) {
+        _uiState.update { it.copy(isDiagnosticsOpen = open) }
+    }
+
+    fun setDraggingOver(dragging: Boolean) {
+        _uiState.update { it.copy(isDraggingOver = dragging) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun playTrack(track: TrackEntity) {
+        viewModelScope.launch {
+            loadTrack(track, autoPlay = true, recordToHistory = true)
+        }
+    }
+
+    fun playHistoryItem(entry: PlayHistoryEntity) {
+        val found = tracks.value.firstOrNull { it.id == entry.trackId }
+        if (found != null) {
+            playTrack(found)
+        } else {
+            _uiState.update { it.copy(statusMessage = "Track is no longer in your library.") }
+        }
+    }
+
+    private suspend fun loadTrack(track: TrackEntity, autoPlay: Boolean, recordToHistory: Boolean) {
+        _uiState.update { it.copy(currentTrack = track, currentSequence = null) }
+        val fmt = runCatching { AudioFileFormat.valueOf(track.format) }.getOrDefault(AudioFileFormat.NBS)
+        if (fmt == AudioFileFormat.NBS || fmt == AudioFileFormat.MIDI) {
+            val seq = libraryRepo.loadSequenceForTrack(track)
+            if (seq != null) {
+                _uiState.update { it.copy(currentSequence = seq) }
+                engine.loadSequence(seq, autoPlay = autoPlay)
+            } else {
+                _uiState.update { it.copy(statusMessage = "File missing or unreadable: ${track.title}") }
+            }
+        } else {
+            engine.loadAudioFile(track.filePath, fmt, autoPlay = autoPlay)
+        }
+        if (recordToHistory) {
+            libraryRepo.recordPlayback(track, engine.state.value.soundMode.label)
+        }
+    }
+
+    fun togglePlayPause() {
+        val current = _uiState.value.currentTrack
+        if (current == null) {
+            tracks.value.firstOrNull()?.let { playTrack(it) }
+            return
+        }
+        engine.togglePlayPause()
+    }
+
+    fun toggleTrackPlayback(track: TrackEntity) {
+        if (_uiState.value.currentTrack?.id == track.id) {
+            engine.togglePlayPause()
+        } else {
+            playTrack(track)
+        }
+    }
+
+    fun seekToMs(ms: Long) = engine.seekToMs(ms)
+
+    fun skipNext() {
+        val list = tracks.value
+        if (list.isEmpty()) return
+        val current = _uiState.value.currentTrack
+        val next = if (_uiState.value.shuffleEnabled && list.size > 1) {
+            list.filter { it.id != current?.id }.random()
+        } else {
+            val idx = list.indexOfFirst { it.id == current?.id }
+            list[(idx + 1) % list.size]
+        }
+        playTrack(next)
+    }
+
+    fun skipPrevious() {
+        if (playbackState.value.positionMs > 3000L) {
+            engine.seekToMs(0L)
+            return
+        }
+        val list = tracks.value
+        if (list.isEmpty()) return
+        val current = _uiState.value.currentTrack
+        val idx = list.indexOfFirst { it.id == current?.id }
+        val prev = if (idx <= 0) list.last() else list[idx - 1]
+        playTrack(prev)
+    }
+
+    private suspend fun handleTrackCompleted() {
+        val current = _uiState.value.currentTrack ?: return
+        when (_uiState.value.repeatMode) {
+            RepeatMode.ONE -> loadTrack(current, autoPlay = true, recordToHistory = true)
+            RepeatMode.ALL -> skipNext()
+            RepeatMode.OFF -> {
+                val list = tracks.value
+                val idx = list.indexOfFirst { it.id == current.id }
+                if (idx >= 0 && idx < list.lastIndex) {
+                    loadTrack(list[idx + 1], autoPlay = true, recordToHistory = true)
+                }
+            }
+        }
+    }
+
+    fun toggleShuffle() {
+        _uiState.update { it.copy(shuffleEnabled = !it.shuffleEnabled) }
+    }
+
+    fun cycleRepeatMode() {
+        val next = when (_uiState.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        _uiState.update { it.copy(repeatMode = next) }
+    }
+
+    fun setSoundMode(mode: SoundEngineMode) {
+        engine.setSoundMode(mode)
+        viewModelScope.launch { settingsRepo.setDefaultSoundMode(mode) }
+    }
+
+    fun toggleSoundMode() {
+        val next = if (playbackState.value.soundMode == SoundEngineMode.MINECRAFT) {
+            SoundEngineMode.SYNTHESIZED
+        } else {
+            SoundEngineMode.MINECRAFT
+        }
+        setSoundMode(next)
+    }
+
+    fun setSpeedMultiplier(mult: Float) {
+        engine.setSpeedMultiplier(mult)
+    }
+
+    fun adjustBpmBy(deltaBpm: Float) {
+        val base = playbackState.value.baseBpm.coerceAtLeast(10f)
+        val currentBpm = base * playbackState.value.speedMultiplier
+        val targetBpm = (currentBpm + deltaBpm).coerceIn(base * 0.25f, base * 3.0f)
+        engine.setSpeedMultiplier(targetBpm / base)
+    }
+
+    fun cycleVisualizerStyle() {
+        val entries = VisualizerStyle.entries
+        val next = entries[(settings.value.visualizerStyle.ordinal + 1) % entries.size]
+        viewModelScope.launch { settingsRepo.setVisualizerStyle(next) }
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        engine.setEqEnabled(enabled)
+        viewModelScope.launch { settingsRepo.setEqEnabled(enabled) }
+    }
+
+    fun applyEqPreset(presetName: String) {
+        val preset = EqPresets.ALL.firstOrNull { it.name == presetName } ?: return
+        engine.setEqGains(preset.gainsDb)
+        viewModelScope.launch { settingsRepo.setEq(preset.name, preset.gainsDb) }
+    }
+
+    fun updateEqBand(index: Int, gainDb: Float) {
+        val updated = playbackState.value.eqGainsDb.toMutableList()
+        if (index in updated.indices) {
+            updated[index] = gainDb.coerceIn(-12f, 12f)
+            engine.setEqGains(updated)
+            viewModelScope.launch { settingsRepo.setEq("Custom", updated) }
+        }
+    }
+
+    fun toggleFavorite(track: TrackEntity) {
+        viewModelScope.launch {
+            libraryRepo.toggleFavorite(track)
+            if (_uiState.value.currentTrack?.id == track.id) {
+                _uiState.update { it.copy(currentTrack = track.copy(isFavorite = !track.isFavorite)) }
+            }
+        }
+    }
+
+    fun createAlbum(name: String, description: String = "") {
+        viewModelScope.launch {
+            libraryRepo.createAlbum(name, description)
+            _uiState.update { it.copy(statusMessage = "Album \"$name\" created.") }
+        }
+    }
+
+    fun assignAlbum(track: TrackEntity, albumName: String) {
+        viewModelScope.launch {
+            libraryRepo.assignAlbum(track.id, albumName)
+            if (_uiState.value.currentTrack?.id == track.id) {
+                _uiState.update { it.copy(currentTrack = track.copy(album = albumName)) }
+            }
+            _uiState.update { it.copy(statusMessage = "Moved to \"$albumName\".") }
+        }
+    }
+
+    fun deleteTrack(track: TrackEntity) {
+        viewModelScope.launch {
+            if (_uiState.value.currentTrack?.id == track.id) {
+                engine.stopAndRelease()
+                _uiState.update { it.copy(currentTrack = null, currentSequence = null, isNowPlayingOpen = false) }
+            }
+            libraryRepo.deleteTrack(track)
+            _uiState.update { it.copy(statusMessage = "Removed \"${track.title}\".") }
+        }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            libraryRepo.clearHistory()
+            _uiState.update { it.copy(statusMessage = "Playback history cleared.") }
+        }
+    }
+
+    fun importUri(uri: Uri, playImmediately: Boolean = true) {
+        viewModelScope.launch {
+            val result = libraryRepo.importFromUri(uri)
+            result.onSuccess { track ->
+                val note = if (track.usedFallbackRepair) " (fallback repaired)" else ""
+                _uiState.update { it.copy(statusMessage = "Imported \"${track.title}\"$note") }
+                if (playImmediately) loadTrack(track, autoPlay = true, recordToHistory = true)
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "Import failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun importMultipleUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            var importedCount = 0
+            var lastTrack: TrackEntity? = null
+            for (uri in uris) {
+                libraryRepo.importFromUri(uri).onSuccess {
+                    importedCount++
+                    lastTrack = it
+                }
+            }
+            if (importedCount > 0) {
+                _uiState.update { it.copy(statusMessage = "Imported $importedCount file(s).") }
+                lastTrack?.let { loadTrack(it, autoPlay = true, recordToHistory = true) }
+            } else {
+                _uiState.update { it.copy(statusMessage = "No compatible .nbs, .mid, .ogg, or .opus files found.") }
+            }
+        }
+    }
+
+    fun convertAndShareCurrentTrack(track: TrackEntity) {
+        viewModelScope.launch {
+            libraryRepo.convertTrackToOpenNbsV5(track)
+                .onSuccess { file ->
+                    _uiState.update { it.copy(statusMessage = "Converted to OpenNBS v5: ${file.name}") }
+                    shareConvertedFile(file)
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(statusMessage = "Conversion failed: ${err.message}") }
+                }
+        }
+    }
+
+    private fun shareConvertedFile(file: File) {
+        runCatching {
+            val ctx = getApplication<Application>()
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/octet-stream"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val chooser = Intent.createChooser(intent, "Export OpenNBS v5").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            ctx.startActivity(chooser)
+        }
+    }
+
+    // --- Note Block World integration ---
+    fun setWorldQuery(q: String) {
+        _uiState.update { it.copy(worldQuery = q) }
+    }
+
+    fun searchNoteBlockWorld(query: String = _uiState.value.worldQuery) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(worldState = WorldSearchState.Loading) }
+            val result = worldRepo.searchSongs(query)
+            _uiState.update { it.copy(worldState = result) }
+        }
+    }
+
+    fun downloadWorldSong(song: WorldSongResult) {
+        if (song.id in _uiState.value.downloadingIds) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(downloadingIds = it.downloadingIds + song.id) }
+            worldRepo.downloadFile(song.downloadUrl)
+                .onSuccess { (fileName, bytes) ->
+                    libraryRepo.importFromBytes(
+                        bytes = bytes,
+                        fileName = if (fileName.endsWith(".nbs", true)) fileName else "${song.title}.nbs",
+                        album = "Note Block World",
+                        sourceUrl = song.webUrl
+                    ).onSuccess { track ->
+                        _uiState.update { it.copy(statusMessage = "Downloaded \"${track.title}\" from noteblock.world") }
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(statusMessage = "Saved download failed: ${err.message}") }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(statusMessage = "Download failed: ${err.message}") }
+                }
+            _uiState.update { it.copy(downloadingIds = it.downloadingIds - song.id) }
+        }
+    }
+
+    fun downloadDirectUrl(url: String, suggestedName: String? = null) {
+        if (url.isBlank()) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(statusMessage = "Downloading from link...") }
+            worldRepo.downloadFile(url)
+                .onSuccess { (fileName, bytes) ->
+                    val name = suggestedName?.takeIf { it.isNotBlank() } ?: fileName
+                    libraryRepo.importFromBytes(
+                        bytes = bytes,
+                        fileName = name,
+                        album = "Note Block World",
+                        sourceUrl = url
+                    ).onSuccess { track ->
+                        _uiState.update { it.copy(statusMessage = "Added \"${track.title}\" to library!") }
+                        loadTrack(track, autoPlay = true, recordToHistory = true)
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(statusMessage = "Import error: ${err.message}") }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(statusMessage = "Download failed: ${err.message}") }
+                }
+        }
+    }
+
+    // --- Settings mutators ---
+    fun setThemeStyle(style: ThemeStyle) = viewModelScope.launch { settingsRepo.setThemeStyle(style) }
+    fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    fun setAccent(accent: AccentPalette) = viewModelScope.launch { settingsRepo.setAccent(accent) }
+    fun setFont(font: AppFontChoice) = viewModelScope.launch { settingsRepo.setFont(font) }
+    fun setWallpaper(wp: BuiltInWallpaper) = viewModelScope.launch { settingsRepo.setWallpaper(wp) }
+    fun setCustomWallpaper(uri: Uri) = viewModelScope.launch {
+        // Copy photo safely into app-private files so URI always remains readable without broad storage perms
+        runCatching {
+            val ctx = getApplication<Application>()
+            val dest = File(ctx.filesDir, "custom_wallpaper.jpg")
+            ctx.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            settingsRepo.setCustomWallpaperUri(Uri.fromFile(dest).toString())
+        }.onFailure {
+            _uiState.update { it.copy(statusMessage = "Could not load wallpaper image.") }
+        }
+    }
+    fun setFrostBlur(dp: Float) = viewModelScope.launch { settingsRepo.setFrostBlur(dp) }
+    fun setAutoFallbackRepair(enabled: Boolean) = viewModelScope.launch { settingsRepo.setAutoFallbackRepair(enabled) }
+
+    override fun onCleared() {
+        PlaybackServiceBridge.onPlayPause = null
+        PlaybackServiceBridge.onNext = null
+        PlaybackServiceBridge.onPrevious = null
+        PlaybackServiceBridge.onStop = null
+        PlaybackServiceBridge.onSeekTo = null
+        PlaybackServiceBridge.stopService(getApplication())
+        engine.stopAndRelease()
+        super.onCleared()
+    }
+}

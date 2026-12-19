@@ -1,0 +1,384 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.AccentPalette
+import com.example.data.AppFontChoice
+import com.example.data.BuiltInWallpaper
+import com.example.data.ThemeMode
+import com.example.data.ThemeStyle
+import com.example.data.UserSettings
+import com.example.ui.components.GlassCard
+import com.example.ui.theme.LocalNoteCraftStyle
+import com.example.ui.theme.fontFamilyFor
+import kotlin.math.roundToInt
+
+@Composable
+fun SettingsScreen(
+    settings: UserSettings,
+    onSetThemeStyle: (ThemeStyle) -> Unit,
+    onSetThemeMode: (ThemeMode) -> Unit,
+    onSetAccent: (AccentPalette) -> Unit,
+    onSetFont: (AppFontChoice) -> Unit,
+    onSetWallpaper: (BuiltInWallpaper) -> Unit,
+    onPickCustomWallpaper: (android.net.Uri) -> Unit,
+    onSetFrostBlur: (Float) -> Unit,
+    onSetAutoFallback: (Boolean) -> Unit,
+    onOpenEqualizer: () -> Unit,
+    contentBottomPadding: PaddingValues
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+
+    // Zero-permission Android Photo Picker for custom Frost Glass wallpaper
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onPickCustomWallpaper(uri)
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, end = 16.dp, top = 12.dp,
+            bottom = contentBottomPadding.calculateBottomPadding() + 20.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column {
+                Text("Settings", style = MaterialTheme.typography.displaySmall)
+                Text(
+                    "Personalize theme, glass, wallpaper, colors & fonts",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText
+                )
+            }
+        }
+
+        // Theme Style & Mode Matrix (4 combinations: M3 Light/Dark & Frost Glass Light/Dark)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Style, contentDescription = null, tint = accent)
+                    Text("Theme Appearance (4 Modes)", style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                val combos = listOf(
+                    Triple(ThemeStyle.MATERIAL3, ThemeMode.LIGHT, "Material 3 Light"),
+                    Triple(ThemeStyle.MATERIAL3, ThemeMode.DARK, "Material 3 Dark"),
+                    Triple(ThemeStyle.FROST_GLASS, ThemeMode.LIGHT, "Frost Glass Light"),
+                    Triple(ThemeStyle.FROST_GLASS, ThemeMode.DARK, "Frost Glass Dark")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    combos.chunked(2).forEach { pair ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pair.forEach { (ts, tm, label) ->
+                                val selected = settings.themeStyle == ts && settings.themeMode == tm
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(
+                                            if (selected) accent.copy(alpha = 0.22f)
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                        )
+                                        .border(
+                                            width = if (selected) 1.5.dp else 0.8.dp,
+                                            color = if (selected) accent else style.glassBorderTop,
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .clickable {
+                                            onSetThemeStyle(ts)
+                                            onSetThemeMode(tm)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 14.dp)
+                                        .testTag("theme_${ts.name.lowercase()}_${tm.name.lowercase()}")
+                                ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Icon(
+                                            imageVector = if (tm == ThemeMode.DARK) Icons.Rounded.DarkMode else Icons.Rounded.LightMode,
+                                            contentDescription = null,
+                                            tint = if (selected) accent else style.subtleText,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) accent else MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // UI Accent Colors
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = accent)
+                    Text("UI Accent Color", style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(AccentPalette.entries) { palette ->
+                        val color = Color(palette.primaryHex)
+                        val selected = settings.accent == palette
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSetAccent(palette) }
+                                .padding(4.dp)
+                                .testTag("accent_${palette.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(color)
+                                    .border(
+                                        width = if (selected) 3.dp else 0.dp,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                            }
+                            Text(palette.label, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Wallpaper & Frost Blur
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Wallpaper, contentDescription = null, tint = accent)
+                    Text("Wallpaper & Glass Blur", style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val builtins = listOf(
+                        BuiltInWallpaper.EMERALD_AURORA to R.drawable.img_wall_emerald,
+                        BuiltInWallpaper.AMETHYST_CAVERN to R.drawable.img_wall_amethyst,
+                        BuiltInWallpaper.PASTEL_SUNSET to R.drawable.img_wall_sunset
+                    )
+                    items(builtins) { (wp, resId) ->
+                        val selected = settings.customWallpaperUri == null && settings.wallpaper == wp
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .width(84.dp)
+                                .clickable {
+                                    onSetThemeStyle(ThemeStyle.FROST_GLASS)
+                                    onSetWallpaper(wp)
+                                }
+                                .testTag("wallpaper_${wp.name.lowercase()}")
+                        ) {
+                            Image(
+                                painter = painterResource(resId),
+                                contentDescription = stringResource(R.string.cd_wallpaper),
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(width = 84.dp, height = 112.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .border(
+                                        width = if (selected) 2.5.dp else 1.dp,
+                                        color = if (selected) accent else style.glassBorderTop,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(wp.label.substringBefore(' '), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("pick_custom_wallpaper_button")
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Choose Custom Photo Wallpaper")
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Rounded.BlurOn, contentDescription = null, tint = style.subtleText, modifier = Modifier.size(18.dp))
+                        Text("Frost Glass Blur", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Text("${settings.frostBlurDp.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, color = accent)
+                }
+                Slider(
+                    value = settings.frostBlurDp,
+                    onValueChange = onSetFrostBlur,
+                    valueRange = 0f..32f,
+                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                    modifier = Modifier.fillMaxWidth().testTag("frost_blur_slider")
+                )
+            }
+        }
+
+        // Custom Local Fonts (bundled via font-util)
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.FontDownload, contentDescription = null, tint = accent)
+                    Text("Custom Typography Font", style = MaterialTheme.typography.titleMedium)
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppFontChoice.entries.forEach { font ->
+                        val selected = settings.fontChoice == font
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) accent.copy(alpha = 0.18f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 0.dp,
+                                    color = if (selected) accent else Color.Transparent,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSetFont(font) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("font_choice_${font.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(
+                                    text = font.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = fontFamilyFor(font))
+                                )
+                                Text(
+                                    text = font.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = style.subtleText
+                                )
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accent)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Audio & NBS Compatibility Engine
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = accent)
+                        Column {
+                            Text("Auto NBS Fallback Repair", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Safely decode incompatible v0–v6 or truncated .nbs files",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = style.subtleText
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.autoFallbackRepair,
+                        onCheckedChange = onSetAutoFallback,
+                        modifier = Modifier.testTag("auto_fallback_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = onOpenEqualizer,
+                    modifier = Modifier.fillMaxWidth().testTag("settings_open_eq_button")
+                ) {
+                    Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Open Custom 5-Band Equalizer")
+                }
+            }
+        }
+    }
+}

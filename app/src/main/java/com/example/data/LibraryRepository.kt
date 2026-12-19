@@ -1,0 +1,289 @@
+package com.example.data
+
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.example.audio.AudioFileFormat
+import com.example.audio.MidiParser
+import com.example.audio.NbsParser
+import com.example.audio.NbsWriter
+import com.example.audio.ParsedSequence
+import com.example.audio.StarterDemoGenerator
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+class LibraryRepository(
+    private val context: Context,
+    private val db: NoteCraftDatabase
+) {
+    val allTracks: Flow<List<TrackEntity>> = db.trackDao().observeAllTracks()
+    val favoriteTracks: Flow<List<TrackEntity>> = db.trackDao().observeFavorites()
+    val playHistory: Flow<List<PlayHistoryEntity>> = db.historyDao().observeHistory()
+    val customAlbums: Flow<List<AlbumEntity>> = db.albumDao().observeAlbums()
+
+    private val libraryDir: File get() = File(context.filesDir, "library").apply { mkdirs() }
+    private val convertedDir: File get() = File(context.filesDir, "converted").apply { mkdirs() }
+
+    suspend fun ensureSeededDemos() = withContext(Dispatchers.IO) {
+        if (db.trackDao().countTracks() > 0) return@withContext
+        val demos = StarterDemoGenerator.ensureStarterDemos(context)
+        demos.forEach { demo ->
+            val s = demo.sequence
+            db.albumDao().insert(AlbumEntity(demo.album, "Built-in Note Block collection"))
+            db.trackDao().insert(
+                TrackEntity(
+                    title = s.title,
+                    author = s.author,
+                    originalAuthor = s.originalAuthor,
+                    description = s.description,
+                    album = demo.album,
+                    filePath = demo.filePath,
+                    fileName = demo.fileName,
+                    format = AudioFileFormat.NBS.name,
+                    nbsVersion = s.nbsVersion,
+                    durationMs = s.durationMs,
+                    bpm = s.baseBpm,
+                    layerCount = s.layerCount,
+                    noteCount = s.notes.size,
+                    usedFallbackRepair = s.usedFallbackRepair,
+                    repairSummary = s.repairLog.joinToString("\n")
+                )
+            )
+        }
+    }
+
+    suspend fun importFromUri(uri: Uri, targetAlbum: String = "Imported"): Result<TrackEntity> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolver = context.contentResolver
+                val mime = resolver.getType(uri)
+                val displayName = resolveDisplayName(uri) ?: "imported_${System.currentTimeMillis()}.nbs"
+                val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "track.nbs" }
+                val format = AudioFileFormat.fromFileName(safeName, mime)
+                val ext = if (safeName.contains('.')) safeName.substringAfterLast('.') else format.extension
+                val storedFileName = "${UUID.randomUUID().toString().take(8)}_${safeName.substringBeforeLast('.')}.$ext"
+                val destFile = File(libraryDir, storedFileName)
+                // Stream-copy straight to disk so large FLAC/WAV files never cause OOM spikes
+                resolver.openInputStream(uri)?.use { input ->
+                    destFile.outputStream().use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
+                } ?: error("Unable to read selected file.")
+                if (format.isSequence) {
+                    val bytes = destFile.readBytes()
+                    indexFileEntity(destFile, storedFileName, safeName, format, bytes, targetAlbum, sourceUrl = "")
+                } else {
+                    indexDirectAudioEntity(destFile, storedFileName, safeName, format, targetAlbum, sourceUrl = "")
+                }
+            }
+        }
+
+    suspend fun importFromBytes(
+        bytes: ByteArray,
+        fileName: String,
+        album: String = "Note Block World",
+        sourceUrl: String = ""
+    ): Result<TrackEntity> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "track.nbs" }
+            val format = AudioFileFormat.fromFileName(safeName, null)
+            val ext = if (safeName.contains('.')) safeName.substringAfterLast('.') else format.extension
+            val storedFileName = "${UUID.randomUUID().toString().take(8)}_${safeName.substringBeforeLast('.')}.$ext"
+            val destFile = File(libraryDir, storedFileName)
+            destFile.writeBytes(bytes)
+            if (format.isSequence) {
+                indexFileEntity(destFile, storedFileName, safeName, format, bytes, album, sourceUrl)
+            } else {
+                indexDirectAudioEntity(destFile, storedFileName, safeName, format, album, sourceUrl)
+            }
+        }
+    }
+
+    private suspend fun indexFileEntity(
+        destFile: File,
+        storedFileName: String,
+        safeName: String,
+        format: AudioFileFormat,
+        bytes: ByteArray,
+        album: String,
+        sourceUrl: String
+    ): TrackEntity {
+        val entity = when (format) {
+            AudioFileFormat.NBS -> {
+                val seq = NbsParser.parse(bytes, safeName)
+                TrackEntity(
+                    title = seq.title,
+                    author = seq.author,
+                    originalAuthor = seq.originalAuthor,
+                    description = seq.description,
+                    album = album,
+                    filePath = destFile.absolutePath,
+                    fileName = storedFileName,
+                    format = format.name,
+                    nbsVersion = seq.nbsVersion,
+                    durationMs = seq.durationMs,
+                    bpm = seq.baseBpm,
+                    layerCount = seq.layerCount,
+                    noteCount = seq.notes.size,
+                    usedFallbackRepair = seq.usedFallbackRepair,
+                    repairSummary = seq.repairLog.joinToString("\n"),
+                    sourceUrl = sourceUrl
+                )
+            }
+            AudioFileFormat.MIDI -> {
+                val seq = MidiParser.parse(bytes, safeName)
+                TrackEntity(
+                    title = seq.title,
+                    author = seq.author,
+                    description = seq.description,
+                    album = album,
+                    filePath = destFile.absolutePath,
+                    fileName = storedFileName,
+                    format = format.name,
+                    nbsVersion = -1,
+                    durationMs = seq.durationMs,
+                    bpm = seq.baseBpm,
+                    layerCount = seq.layerCount,
+                    noteCount = seq.notes.size,
+                    usedFallbackRepair = seq.usedFallbackRepair,
+                    repairSummary = seq.repairLog.joinToString("\n"),
+                    sourceUrl = sourceUrl
+                )
+            }
+            else -> {
+                return indexDirectAudioEntity(destFile, storedFileName, safeName, format, album, sourceUrl)
+            }
+        }
+
+        val id = db.trackDao().insert(entity)
+        return entity.copy(id = id)
+    }
+
+    private suspend fun indexDirectAudioEntity(
+        destFile: File,
+        storedFileName: String,
+        safeName: String,
+        format: AudioFileFormat,
+        album: String,
+        sourceUrl: String
+    ): TrackEntity {
+        val fallbackTitle = safeName.substringBeforeLast('.').replace('_', ' ').ifBlank { "Audio Track" }
+        var metaTitle: String? = null
+        var metaArtist: String? = null
+        var metaAlbum: String? = null
+        var metaDuration = 0L
+
+        val retriever = MediaMetadataRetriever()
+        runCatching {
+            retriever.setDataSource(destFile.absolutePath)
+            metaTitle = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+            metaArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
+            metaAlbum = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.takeIf { it.isNotBlank() }
+            metaDuration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        }
+        runCatching { retriever.release() }
+
+        val entity = TrackEntity(
+            title = metaTitle ?: fallbackTitle,
+            author = metaArtist ?: format.label,
+            description = "Direct audio file (${format.label})",
+            album = metaAlbum ?: album,
+            filePath = destFile.absolutePath,
+            fileName = storedFileName,
+            format = format.name,
+            nbsVersion = -1,
+            durationMs = metaDuration,
+            bpm = 120f,
+            layerCount = 1,
+            noteCount = 0,
+            sourceUrl = sourceUrl
+        )
+        val id = db.trackDao().insert(entity)
+        return entity.copy(id = id)
+    }
+
+    suspend fun loadSequenceForTrack(track: TrackEntity): ParsedSequence? = withContext(Dispatchers.IO) {
+        val file = File(track.filePath)
+        if (!file.exists()) return@withContext null
+        val bytes = file.readBytes()
+        when (AudioFileFormat.valueOf(track.format.takeIf { it in AudioFileFormat.entries.map(Enum<*>::name) } ?: "NBS")) {
+            AudioFileFormat.NBS -> NbsParser.parse(bytes, track.title)
+            AudioFileFormat.MIDI -> MidiParser.parse(bytes, track.title)
+            else -> null
+        }
+    }
+
+    suspend fun convertTrackToOpenNbsV5(track: TrackEntity): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val seq = loadSequenceForTrack(track) ?: error("Only NBS and MIDI files can be converted to OpenNBS v5.")
+            val outBytes = NbsWriter.toOpenNbsV5(seq)
+            val safeTitle = track.title.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "converted" }
+            val outFile = File(convertedDir, "${safeTitle}_v5.nbs")
+            outFile.writeBytes(outBytes)
+
+            // Also update the library copy if it was flagged for repair or old version
+            if (track.format == AudioFileFormat.NBS.name && (track.usedFallbackRepair || track.nbsVersion != 5)) {
+                val upgradedPath = File(libraryDir, "v5_${safeTitle}_${track.id}.nbs")
+                upgradedPath.writeBytes(outBytes)
+                db.trackDao().markConvertedToV5(
+                    id = track.id,
+                    newPath = upgradedPath.absolutePath,
+                    newName = upgradedPath.name,
+                    summary = "Converted & normalized to clean OpenNBS v5 format."
+                )
+            }
+            outFile
+        }
+    }
+
+    suspend fun recordPlayback(track: TrackEntity, engineMode: String) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        db.trackDao().recordPlay(track.id, now)
+        db.historyDao().insert(
+            PlayHistoryEntity(
+                trackId = track.id,
+                trackTitle = track.title,
+                trackAuthor = track.author,
+                format = track.format,
+                engineMode = engineMode,
+                playedAt = now
+            )
+        )
+    }
+
+    suspend fun toggleFavorite(track: TrackEntity) = withContext(Dispatchers.IO) {
+        db.trackDao().setFavorite(track.id, !track.isFavorite)
+    }
+
+    suspend fun assignAlbum(trackId: Long, albumName: String) = withContext(Dispatchers.IO) {
+        db.albumDao().insert(AlbumEntity(albumName))
+        db.trackDao().updateAlbum(trackId, albumName)
+    }
+
+    suspend fun createAlbum(name: String, description: String = "") = withContext(Dispatchers.IO) {
+        val trimmed = name.trim()
+        if (trimmed.isNotEmpty()) {
+            db.albumDao().insert(AlbumEntity(trimmed, description))
+        }
+    }
+
+    suspend fun deleteTrack(track: TrackEntity) = withContext(Dispatchers.IO) {
+        runCatching { File(track.filePath).delete() }
+        db.historyDao().deleteForTrack(track.id)
+        db.trackDao().deleteById(track.id)
+    }
+
+    suspend fun clearHistory() = withContext(Dispatchers.IO) {
+        db.historyDao().clearAll()
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? {
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+    }
+}

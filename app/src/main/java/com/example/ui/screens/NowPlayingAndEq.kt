@@ -1,0 +1,669 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Piano
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.audio.AudioFileFormat
+import com.example.audio.EqPresets
+import com.example.audio.ParsedSequence
+import com.example.audio.PlaybackEngineState
+import com.example.audio.RepeatMode
+import com.example.audio.SoundEngineMode
+import com.example.audio.VisualizerSnapshot
+import com.example.audio.VisualizerStyle
+import com.example.data.TrackEntity
+import com.example.ui.components.FormatBadge
+import com.example.ui.components.GlassCard
+import com.example.ui.components.InteractiveAudioVisualizerHost
+import com.example.ui.components.formatDuration
+import com.example.ui.theme.LocalNoteCraftStyle
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
+
+@Composable
+fun NowPlayingOverlay(
+    track: TrackEntity,
+    sequence: ParsedSequence?,
+    playback: PlaybackEngineState,
+    visualizerFlow: StateFlow<VisualizerSnapshot>,
+    visualizerStyle: VisualizerStyle,
+    shuffleEnabled: Boolean,
+    repeatMode: RepeatMode,
+    onClose: () -> Unit,
+    onTogglePlay: () -> Unit,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onSeek: (Long) -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onSetSoundMode: (SoundEngineMode) -> Unit,
+    onSetSpeed: (Float) -> Unit,
+    onAdjustBpm: (Float) -> Unit,
+    onCycleVisualizer: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenDiagnostics: () -> Unit
+) {
+    BackHandler(onBack = onClose)
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+    val haptic = LocalHapticFeedback.current
+    val swipeThresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
+    var visDragX by remember { mutableFloatStateOf(0f) }
+    val isSequenceTrack = !AudioFileFormat.isDirectAudioName(track.format)
+    val effectiveBpm = (playback.baseBpm * playback.speedMultiplier).roundToInt()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                if (style.isFrostGlass) style.glassSurfaceStrong.copy(alpha = if (style.isDark) 0.90f else 0.88f)
+                else MaterialTheme.colorScheme.background
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 580.dp)
+                .align(Alignment.Center)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Top Bar
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                IconButton(onClick = onClose, modifier = Modifier.testTag("close_now_playing_button")) {
+                    Icon(
+                        Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.cd_close),
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = track.album.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = when {
+                            track.format == AudioFileFormat.NBS.name && track.nbsVersion == 0 -> "Classic NBS v0"
+                            track.format == AudioFileFormat.NBS.name -> "OpenNBS v${track.nbsVersion}"
+                            else -> track.format
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.subtleText
+                    )
+                }
+                Row {
+                    IconButton(onClick = onOpenDiagnostics, modifier = Modifier.testTag("open_diagnostics_button")) {
+                        Icon(
+                            if (track.usedFallbackRepair) Icons.Rounded.AutoFixHigh else Icons.Rounded.Info,
+                            contentDescription = stringResource(R.string.cd_info),
+                            tint = if (track.usedFallbackRepair) Color(0xFFF59E0B) else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = onOpenEqualizer, modifier = Modifier.testTag("open_equalizer_button")) {
+                        Icon(
+                            Icons.Rounded.Equalizer,
+                            contentDescription = stringResource(R.string.cd_equalizer),
+                            tint = if (playback.eqEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Interactive Audio Visualizer (tap = style, 2x tap = play/pause, swipe ←/→ = next/prev)
+            InteractiveAudioVisualizerHost(
+                visualizerFlow = visualizerFlow,
+                visualizerStyle = visualizerStyle,
+                isPlaying = playback.isPlaying,
+                soundMode = playback.soundMode,
+                onCycleStyle = onCycleVisualizer,
+                onDoubleTapPlayPause = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onTogglePlay()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .graphicsLayer { translationX = visDragX * 0.35f }
+                    .pointerInput(onPrev, onNext, swipeThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (visDragX <= -swipeThresholdPx) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onNext()
+                                } else if (visDragX >= swipeThresholdPx) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onPrev()
+                                }
+                                visDragX = 0f
+                            },
+                            onDragCancel = { visDragX = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                visDragX = (visDragX + dragAmount).coerceIn(-200f, 200f)
+                            }
+                        )
+                    }
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Swipe ←/→ change track · Double-tap play/pause",
+                style = MaterialTheme.typography.labelSmall,
+                color = style.subtleText.copy(alpha = 0.78f)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Track title + favorite
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = track.title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = track.author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = style.subtleText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        FormatBadge(
+                            formatLabel = if (track.format == "NBS") "NBS v${track.nbsVersion}" else track.format,
+                            repaired = track.usedFallbackRepair
+                        )
+                    }
+                }
+                IconButton(onClick = onToggleFavorite, modifier = Modifier.testTag("player_favorite_button")) {
+                    Icon(
+                        imageVector = if (track.isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = stringResource(R.string.cd_favorite),
+                        tint = if (track.isFavorite) Color(0xFFF43F5E) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+
+            playback.errorMessage?.let { err ->
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Seek Slider
+            val dur = playback.durationMs.coerceAtLeast(1L)
+            Slider(
+                value = (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
+                onValueChange = { frac -> onSeek((frac * dur).toLong()) },
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = accent.copy(alpha = 0.2f)
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("player_seek_slider")
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(formatDuration(playback.positionMs), style = MaterialTheme.typography.labelSmall, color = style.subtleText)
+                if (sequence != null) {
+                    Text(
+                        "${playback.activeVoiceCount} voices · ${playback.currentTick}/${playback.totalTicks} ticks",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = style.subtleText
+                    )
+                }
+                Text(formatDuration(playback.durationMs), style = MaterialTheme.typography.labelSmall, color = style.subtleText)
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Main Transport Controls
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("shuffle_button")) {
+                    Icon(
+                        Icons.Rounded.Shuffle,
+                        contentDescription = stringResource(R.string.cd_shuffle),
+                        tint = if (shuffleEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = onPrev, modifier = Modifier.testTag("prev_button")) {
+                    Icon(
+                        Icons.Rounded.SkipPrevious,
+                        contentDescription = stringResource(R.string.cd_previous),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary))
+                        )
+                        .clickable(onClick = onTogglePlay)
+                        .testTag("player_play_pause_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (playback.isPlaying) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play),
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+                IconButton(onClick = onNext, modifier = Modifier.testTag("next_button")) {
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = stringResource(R.string.cd_next),
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("repeat_button")) {
+                    Icon(
+                        imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                        contentDescription = stringResource(R.string.cd_loop),
+                        tint = if (repeatMode != RepeatMode.OFF) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(20.dp))
+
+            // Dual Engine Toggle Card: Minecraft Note Block vs Synthesized
+            if (isSequenceTrack) {
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(12.dp)
+                ) {
+                    Text(
+                        text = "Playback Engine",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = style.subtleText,
+                        modifier = Modifier.padding(start = 4.dp, bottom = 8.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SoundEngineMode.entries.forEach { mode ->
+                            val selected = playback.soundMode == mode
+                            val bg by animateColorAsState(
+                                if (selected) accent else Color.Transparent,
+                                label = "engineBg"
+                            )
+                            val fg by animateColorAsState(
+                                if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                label = "engineFg"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(bg)
+                                    .clickable { onSetSoundMode(mode) }
+                                    .testTag("engine_toggle_${mode.name.lowercase()}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (mode == SoundEngineMode.MINECRAFT) Icons.Rounded.MusicNote else Icons.Rounded.Piano,
+                                    contentDescription = null,
+                                    tint = fg,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = fg,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+
+            // BPM Speed Accelerator Card
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Speed, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
+                        Column {
+                            Text("BPM & Tempo", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${effectiveBpm} BPM (${String.format("%.2fx", playback.speedMultiplier)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = accent
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = { onAdjustBpm(-10f) }, modifier = Modifier.testTag("bpm_minus_button")) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Decrease BPM")
+                        }
+                        IconButton(onClick = { onAdjustBpm(10f) }, modifier = Modifier.testTag("bpm_plus_button")) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Increase BPM")
+                        }
+                    }
+                }
+                Slider(
+                    value = playback.speedMultiplier,
+                    onValueChange = onSetSpeed,
+                    valueRange = 0.25f..3.0f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = accent.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("bpm_slider")
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)) { mult ->
+                        val active = kotlin.math.abs(playback.speedMultiplier - mult) < 0.04f
+                        FilterChip(
+                            selected = active,
+                            onClick = { onSetSpeed(mult) },
+                            label = { Text("${mult}x") },
+                            modifier = Modifier.testTag("speed_chip_$mult")
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EqualizerBottomSheet(
+    enabled: Boolean,
+    presetName: String,
+    gainsDb: List<Float>,
+    onToggleEnabled: (Boolean) -> Unit,
+    onSelectPreset: (String) -> Unit,
+    onUpdateBand: (Int, Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val accent = style.accentColor
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = accent)
+                    Text("Custom 5-Band Equalizer", style = MaterialTheme.typography.titleLarge)
+                }
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggleEnabled,
+                    modifier = Modifier.testTag("eq_enable_switch")
+                )
+            }
+            Spacer(modifier = Modifier.height(12.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(EqPresets.ALL) { preset ->
+                    FilterChip(
+                        selected = presetName == preset.name,
+                        onClick = { onSelectPreset(preset.name) },
+                        label = { Text(preset.name) },
+                        modifier = Modifier.testTag("eq_preset_${preset.name.lowercase()}")
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            EqPresets.BAND_LABELS.forEachIndexed { idx, label ->
+                val valDb = gainsDb.getOrElse(idx) { 0f }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = style.subtleText,
+                        modifier = Modifier.width(54.dp)
+                    )
+                    Slider(
+                        value = valDb,
+                        onValueChange = { onUpdateBand(idx, it) },
+                        valueRange = -12f..12f,
+                        enabled = enabled,
+                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                        modifier = Modifier.weight(1f).testTag("eq_slider_$idx")
+                    )
+                    Text(
+                        text = "${if (valDb >= 0) "+" else ""}${valDb.roundToInt()}dB",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (enabled) accent else style.subtleText,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.width(44.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackDiagnosticsDialog(
+    track: TrackEntity,
+    sequence: ParsedSequence?,
+    onConvertAndShare: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val style = LocalNoteCraftStyle.current
+    val canConvert = track.format == AudioFileFormat.NBS.name || track.format == AudioFileFormat.MIDI.name
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                if (track.usedFallbackRepair) Icons.Rounded.Build else Icons.Rounded.Info,
+                contentDescription = null,
+                tint = if (track.usedFallbackRepair) Color(0xFFF59E0B) else style.accentColor
+            )
+        },
+        title = { Text("Format Info & Converter") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(track.title, style = MaterialTheme.typography.titleMedium)
+                Text("Format: ${track.format}" + if (track.nbsVersion >= 0) " (NBS v${track.nbsVersion})" else "", style = MaterialTheme.typography.bodyMedium)
+                if (sequence != null) {
+                    Text(
+                        "Vanilla Instruments: ${sequence.vanillaInstrumentCount}  ·  Layers: ${sequence.layerCount}\n" +
+                            "Notes: ${sequence.notes.size}  ·  Time Sig: ${sequence.timeSignature}/4\n" +
+                            "Base Tempo: ${String.format("%.2f", sequence.tempoTps)} TPS (${sequence.baseBpm.roundToInt()} BPM)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.subtleText
+                    )
+                }
+                if (track.repairSummary.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFFF59E0B).copy(alpha = 0.14f))
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = track.repairSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (canConvert) {
+                    Text(
+                        "Convert & repair this file internally to universal OpenNBS v5 for full compatibility with Note Block Studio.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = style.subtleText
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (canConvert) {
+                Button(
+                    onClick = onConvertAndShare,
+                    colors = ButtonDefaults.buttonColors(containerColor = style.accentColor),
+                    modifier = Modifier.testTag("convert_nbs_v5_button")
+                ) {
+                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Convert & Export v5")
+                }
+            } else {
+                TextButton(onClick = onDismiss) { Text("OK") }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Close")
+            }
+        }
+    )
+}

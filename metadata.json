@@ -1,0 +1,6 @@
+{
+  "name": "NoteCraft",
+  "description": "Dedicated .nbs Note Block Studio, MIDI, and OGG/OPUS music player with dual Minecraft/Synthesized playback, automatic NBS fallback converter, custom equalizer, interactive visualizer, Frost Glass and Material 3 themes, and Note Block World discovery.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

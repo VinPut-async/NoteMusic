@@ -1,0 +1,791 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.media.PlaybackParams
+import android.media.audiofx.Equalizer
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.os.Process
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+data class ActiveNoteBlockVisual(
+    val instrumentId: Int,
+    val colorHex: Long,
+    val key: Int,
+    val energy: Float
+)
+
+data class VisualizerSnapshot(
+    val bars: FloatArray = FloatArray(24) { 0.06f },
+    val waveform: FloatArray = FloatArray(48) { 0f },
+    val activeColors: LongArray = LongArray(8) { 0xFF10B981L },
+    val activeColorCount: Int = 0,
+    val peakEnergy: Float = 0f,
+    val frameId: Long = 0L
+)
+
+data class PlaybackEngineState(
+    val isPlaying: Boolean = false,
+    val isPreparing: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val currentTick: Int = 0,
+    val totalTicks: Int = 0,
+    val speedMultiplier: Float = 1.0f,
+    val baseBpm: Float = 150f,
+    val soundMode: SoundEngineMode = SoundEngineMode.MINECRAFT,
+    val eqEnabled: Boolean = true,
+    val eqGainsDb: List<Float> = listOf(0f, 0f, 0f, 0f, 0f),
+    val activeVoiceCount: Int = 0,
+    val errorMessage: String? = null
+)
+
+/**
+ * High-precision playback engine:
+ *  - .nbs / .mid / .midi run on a dedicated real-time java.lang.Thread (THREAD_PRIORITY_AUDIO)
+ *    isolated from Dispatchers.IO contention, with a 64-voice zero-allocation pool, O(1) tick lookup,
+ *    Double-precision 5-band biquad EQ, and soft-knee limiter.
+ *  - .ogg / .opus run on Android MediaPlayer with PlaybackParams tempo & system Equalizer.
+ *  - Throttles progress/visualizer updates strictly when visible to keep UI locked at 60/120 FPS.
+ */
+class NoteCraftPlayerEngine(
+    private val context: Context,
+    private val onTrackCompleted: () -> Unit
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(PlaybackEngineState())
+    val state: StateFlow<PlaybackEngineState> = _state.asStateFlow()
+
+    private val _visualizer = MutableStateFlow(VisualizerSnapshot())
+    val visualizer: StateFlow<VisualizerSnapshot> = _visualizer.asStateFlow()
+
+    private var currentSequence: ParsedSequence? = null
+    private var currentFormat: AudioFileFormat = AudioFileFormat.NBS
+    private var tickArray: Array<Array<NoteEvent>?>? = null
+    private var notesByTickMap: Map<Int, List<NoteEvent>> = emptyMap()
+    private var layerVolumes: IntArray = IntArray(0)
+    private var layerStereos: IntArray = IntArray(0)
+    private var layerLocked: BooleanArray = BooleanArray(0)
+
+    private var audioThread: Thread? = null
+    private var mediaProgressJob: Job? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var mediaEqualizer: Equalizer? = null
+
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var audioFocusRequest: AudioFocusRequest? = null
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                duckGainVolatile = 1f
+                runCatching { mediaPlayer?.setVolume(1f, 1f) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+                duckGainVolatile = 0.28f
+                runCatching { mediaPlayer?.setVolume(0.28f, 0.28f) }
+            }
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                pause()
+            }
+        }
+    }
+
+    @Volatile private var seekTargetTick: Int = -1
+    @Volatile private var playingFlag = false
+    @Volatile private var stopToken = 0
+    @Volatile private var currentTickVolatile = 0
+    @Volatile private var speedMultiplierVolatile = 1.0f
+    @Volatile private var soundModeVolatile = SoundEngineMode.MINECRAFT
+    @Volatile private var eqEnabledVolatile = true
+    @Volatile private var eqGainsVolatile = listOf(0f, 0f, 0f, 0f, 0f)
+    @Volatile private var duckGainVolatile = 1.0f
+    @Volatile private var visualizerVisible = false
+    @Volatile private var appForeground = true
+
+    private val fiveBandEq = AudioSynthesizer.FiveBandEqualizer()
+
+    fun setVisualizerVisible(visible: Boolean) {
+        visualizerVisible = visible
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        appForeground = foreground
+    }
+
+    private fun requestAudioFocus(): Boolean {
+        val am = audioManager ?: return true
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val req = audioFocusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                .setWillPauseWhenDucked(false)
+                .setOnAudioFocusChangeListener(audioFocusListener)
+                .build()
+                .also { audioFocusRequest = it }
+            am.requestAudioFocus(req) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        } else {
+            @Suppress("DEPRECATION")
+            am.requestAudioFocus(
+                audioFocusListener,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            ) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val am = audioManager ?: return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(audioFocusListener)
+            }
+        }
+    }
+
+    fun loadSequence(sequence: ParsedSequence, autoPlay: Boolean = true) {
+        stopInternal()
+        currentFormat = sequence.sourceFormat
+        currentSequence = sequence
+
+        // Precompute fast O(1) layer metadata arrays
+        val maxLayer = max(
+            sequence.layers.maxOfOrNull { it.index } ?: 0,
+            sequence.notes.maxOfOrNull { it.layer } ?: 0
+        ).coerceIn(0, 512)
+        val vols = IntArray(maxLayer + 1) { 100 }
+        val stereos = IntArray(maxLayer + 1) { 100 }
+        val locked = BooleanArray(maxLayer + 1) { false }
+        for (layer in sequence.layers) {
+            if (layer.index in vols.indices) {
+                vols[layer.index] = layer.volume.coerceIn(0, 100)
+                stereos[layer.index] = layer.stereo.coerceIn(0, 200)
+                locked[layer.index] = layer.locked
+            }
+        }
+        layerVolumes = vols
+        layerStereos = stereos
+        layerLocked = locked
+
+        // Build O(1) tick array for normal song lengths so audio loop performs ZERO map hashing
+        val grouped = sequence.notes.groupBy { it.tick }
+        if (sequence.lengthTicks in 0..24000) {
+            val arr = arrayOfNulls<Array<NoteEvent>>(sequence.lengthTicks + 1)
+            for ((tick, list) in grouped) {
+                if (tick in arr.indices) arr[tick] = list.toTypedArray()
+            }
+            tickArray = arr
+            notesByTickMap = emptyMap()
+        } else {
+            tickArray = null
+            notesByTickMap = grouped
+        }
+
+        currentTickVolatile = 0
+        seekTargetTick = -1
+
+        _state.update {
+            it.copy(
+                isPlaying = false,
+                isPreparing = false,
+                positionMs = 0L,
+                durationMs = sequence.durationMs,
+                currentTick = 0,
+                totalTicks = sequence.lengthTicks,
+                baseBpm = sequence.baseBpm,
+                activeVoiceCount = 0,
+                errorMessage = if (sequence.notes.isEmpty()) "No playable notes found in this file." else null
+            )
+        }
+        if (autoPlay && sequence.notes.isNotEmpty()) {
+            play()
+        }
+    }
+
+    fun loadAudioFile(filePath: String, format: AudioFileFormat, autoPlay: Boolean = true) {
+        stopInternal()
+        currentSequence = null
+        currentFormat = format
+        _state.update { it.copy(isPreparing = true, errorMessage = null, positionMs = 0L, currentTick = 0, totalTicks = 0) }
+
+        val file = File(filePath)
+        if (!file.exists()) {
+            _state.update { it.copy(isPreparing = false, errorMessage = "Audio file not found.") }
+            return
+        }
+
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                        .build()
+                )
+                setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
+                setDataSource(context, Uri.fromFile(file))
+                prepare()
+                setOnCompletionListener {
+                    playingFlag = false
+                    abandonAudioFocus()
+                    _state.update { s -> s.copy(isPlaying = false, positionMs = s.durationMs) }
+                    onTrackCompleted()
+                }
+                setOnErrorListener { _, what, extra ->
+                    playingFlag = false
+                    _state.update { s ->
+                        s.copy(isPlaying = false, isPreparing = false, errorMessage = "Playback error ($what/$extra)")
+                    }
+                    true
+                }
+            }
+            mediaPlayer = mp
+            attachMediaEqualizer(mp.audioSessionId)
+            applyMediaPlaybackSpeed(speedMultiplierVolatile)
+
+            _state.update {
+                it.copy(
+                    isPreparing = false,
+                    durationMs = mp.duration.toLong().coerceAtLeast(0L),
+                    baseBpm = 120f
+                )
+            }
+            if (autoPlay) play()
+        }.onFailure { err ->
+            _state.update {
+                it.copy(isPreparing = false, errorMessage = "Cannot play ${format.label}: ${err.message}")
+            }
+        }
+    }
+
+    fun play() {
+        if (playingFlag) return
+        requestAudioFocus()
+        duckGainVolatile = 1f
+        if (currentFormat.isSequence) {
+            val seq = currentSequence ?: return
+            if (seq.notes.isEmpty()) return
+            playingFlag = true
+            val myToken = ++stopToken
+            _state.update { it.copy(isPlaying = true, errorMessage = null) }
+            startDedicatedAudioThread(seq, myToken)
+        } else {
+            val mp = mediaPlayer ?: return
+            runCatching {
+                mp.setVolume(1f, 1f)
+                applyMediaPlaybackSpeed(speedMultiplierVolatile)
+                mp.start()
+                playingFlag = true
+                _state.update { it.copy(isPlaying = true, errorMessage = null) }
+                startMediaProgressLoop()
+            }.onFailure { err ->
+                abandonAudioFocus()
+                _state.update { it.copy(errorMessage = "Playback start failed: ${err.message}") }
+            }
+        }
+    }
+
+    fun pause() {
+        playingFlag = false
+        stopToken++
+        audioThread?.interrupt()
+        audioThread = null
+        mediaProgressJob?.cancel()
+        mediaProgressJob = null
+        runCatching { mediaPlayer?.takeIf { it.isPlaying }?.pause() }
+        abandonAudioFocus()
+        _state.update { it.copy(isPlaying = false, activeVoiceCount = 0) }
+        decayVisualizer()
+    }
+
+    fun togglePlayPause() {
+        if (playingFlag) pause() else play()
+    }
+
+    fun seekToMs(ms: Long) {
+        if (currentFormat.isSequence) {
+            val seq = currentSequence ?: return
+            val targetTick = ((ms / 1000f) * seq.tempoTps).toInt().coerceIn(0, max(seq.lengthTicks, 0))
+            currentTickVolatile = targetTick
+            seekTargetTick = targetTick
+            _state.update { it.copy(positionMs = ms.coerceIn(0L, seq.durationMs), currentTick = targetTick) }
+        } else {
+            val mp = mediaPlayer ?: return
+            val clamped = ms.toInt().coerceIn(0, max(mp.duration, 0))
+            runCatching { mp.seekTo(clamped) }
+            _state.update { it.copy(positionMs = clamped.toLong()) }
+        }
+    }
+
+    fun setSoundMode(mode: SoundEngineMode) {
+        soundModeVolatile = mode
+        _state.update { it.copy(soundMode = mode) }
+    }
+
+    fun toggleSoundMode() {
+        setSoundMode(
+            if (soundModeVolatile == SoundEngineMode.MINECRAFT) SoundEngineMode.SYNTHESIZED
+            else SoundEngineMode.MINECRAFT
+        )
+    }
+
+    fun setSpeedMultiplier(multiplier: Float) {
+        val clamped = multiplier.coerceIn(0.25f, 3.0f)
+        speedMultiplierVolatile = clamped
+        _state.update { it.copy(speedMultiplier = clamped) }
+        applyMediaPlaybackSpeed(clamped)
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        eqEnabledVolatile = enabled
+        _state.update { it.copy(eqEnabled = enabled) }
+        applyMediaEqualizer()
+    }
+
+    fun setEqGains(gainsDb: List<Float>) {
+        val normalized = List(5) { idx -> gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
+        eqGainsVolatile = normalized
+        fiveBandEq.updateGains(normalized)
+        _state.update { it.copy(eqGainsDb = normalized) }
+        applyMediaEqualizer()
+    }
+
+    fun stopAndRelease() {
+        stopInternal()
+    }
+
+    private fun stopInternal() {
+        playingFlag = false
+        stopToken++
+        audioThread?.let { t ->
+            t.interrupt()
+            runCatching { t.join(80L) }
+        }
+        audioThread = null
+        mediaProgressJob?.cancel()
+        mediaProgressJob = null
+        runCatching {
+            mediaEqualizer?.release()
+            mediaEqualizer = null
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+            mediaPlayer = null
+        }
+        abandonAudioFocus()
+        decayVisualizer()
+    }
+
+    private fun startDedicatedAudioThread(seq: ParsedSequence, myToken: Int) {
+        val t = Thread({
+            // Maximum safe OS audio thread priority so background throttling cannot starve synthesis
+            runCatching {
+                Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+            }.onFailure {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+            }
+
+            val sr = AudioSynthesizer.SAMPLE_RATE
+            val chunkFrames = 2048 // ~46ms chunks: halves syscall overhead for rock-solid background playback
+            val minSysBuf = AudioTrack.getMinBufferSize(
+                sr,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            // Generous jitter-proof buffer (~371ms): virtually eliminates background crackle/stutter
+            val bufferBytes = max(minSysBuf * 3, chunkFrames * 2 * 2 * 8)
+
+            val track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(bufferBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.getOrNull()
+
+            if (track == null) {
+                if (myToken == stopToken) {
+                    playingFlag = false
+                    _state.update { it.copy(isPlaying = false, errorMessage = "Audio output device unavailable.") }
+                }
+                return@Thread
+            }
+
+            fiveBandEq.reset()
+            fiveBandEq.updateGains(eqGainsVolatile)
+            fiveBandEq.applyPendingIfDirty()
+
+            // 64-slot zero-allocation voice pool so busy chords never choke or drop notes!
+            val maxVoices = 64
+            val voicePool = Array(maxVoices) { AudioSynthesizer.VoiceSlot() }
+            val instruments = NbsInstrument.entries
+            val localTickArray = tickArray
+            val localTickMap = notesByTickMap
+            val localVols = layerVolumes
+            val localStereos = layerStereos
+            val localLocked = layerLocked
+
+            val pcmOut = ShortArray(chunkFrames * 2)
+            val barEnergy = FloatArray(24)
+            val smoothBars = FloatArray(24) { 0.06f }
+            val wavePreview = FloatArray(48)
+            val waveStep = (chunkFrames / 48).coerceAtLeast(1)
+            val recentColors = LongArray(8) { 0xFF10B981L }
+            var colorWriteIdx = 0
+            var colorCount = 0
+
+            var seedCounter = 246353424
+            var currentTick = currentTickVolatile
+            var samplesUntilNextTick = 0.0
+            var lastProgressPush = 0L
+            var lastVisPush = 0L
+            var frameCounter = 0L
+            var highestActiveSlot = 0
+
+            fun acquireSlotIdx(): Int {
+                var quietestIdx = 0
+                var lowestScore = Float.MAX_VALUE
+                for (i in 0 until maxVoices) {
+                    val slot = voicePool[i]
+                    if (!slot.active) {
+                        if (i > highestActiveSlot) highestActiveSlot = i
+                        return i
+                    }
+                    val score = slot.env * slot.baseGain
+                    if (score < lowestScore) {
+                        lowestScore = score
+                        quietestIdx = i
+                    }
+                }
+                if (quietestIdx > highestActiveSlot) highestActiveSlot = quietestIdx
+                return quietestIdx
+            }
+
+            fun triggerNote(note: NoteEvent, mode: SoundEngineMode) {
+                val layerIdx = note.layer
+                if (layerIdx in localLocked.indices && localLocked[layerIdx]) return
+                val layerVol = if (layerIdx in localVols.indices) localVols[layerIdx] else 100
+                if (layerVol <= 0 || note.velocity <= 0) return
+
+                val layerStereo = if (layerIdx in localStereos.indices) localStereos[layerIdx] else 100
+                val combinedPan = if (layerStereo == 100) note.panning else ((note.panning + layerStereo) shr 1)
+                val inst = if (note.instrument in instruments.indices) instruments[note.instrument] else NbsInstrument.HARP
+                val pL = AudioSynthesizer.panLeft(combinedPan, note.velocity, layerVol)
+                val pR = AudioSynthesizer.panRight(combinedPan, note.velocity, layerVol)
+                val freq = AudioSynthesizer.nbsKeyToFrequency(note.key, note.pitch)
+
+                seedCounter = seedCounter * 1664525 + 1013904223
+                voicePool[acquireSlotIdx()].trigger(
+                    inst = inst,
+                    key = note.key,
+                    frequency = freq,
+                    panL = pL,
+                    panR = pR,
+                    engineMode = mode,
+                    seed = seedCounter
+                )
+
+                if (visualizerVisible && appForeground) {
+                    val bandIdx = ((note.key.coerceIn(15, 75) - 15) * 23 / 60).coerceIn(0, 23)
+                    val e = barEnergy[bandIdx] + 0.52f * (note.velocity * 0.01f)
+                    barEnergy[bandIdx] = if (e > 1f) 1f else e
+                    recentColors[colorWriteIdx] = inst.colorHex
+                    colorWriteIdx = (colorWriteIdx + 1) and 7
+                    if (colorCount < 8) colorCount++
+                }
+            }
+
+            try {
+                track.play()
+                var activeVoicesCount = 0
+
+                while (playingFlag && myToken == stopToken) {
+                    val seek = seekTargetTick
+                    if (seek >= 0) {
+                        currentTick = seek
+                        for (i in 0 until maxVoices) voicePool[i].active = false
+                        activeVoicesCount = 0
+                        highestActiveSlot = 0
+                        samplesUntilNextTick = 0.0
+                        barEnergy.fill(0f)
+                        fiveBandEq.reset()
+                        seekTargetTick = -1
+                    }
+
+                    fiveBandEq.applyPendingIfDirty()
+
+                    val effectiveTps = (seq.tempoTps * speedMultiplierVolatile).coerceIn(0.5f, 90f)
+                    val samplesPerTick = sr.toDouble() / effectiveTps
+                    val eqOn = eqEnabledVolatile
+                    val mode = soundModeVolatile
+                    val duck = duckGainVolatile
+                    val captureVis = visualizerVisible && appForeground
+
+                    var chunkPeak = 0f
+
+                    for (frame in 0 until chunkFrames) {
+                        // Use while loop so high BPM never drifts or lags behind!
+                        while (samplesUntilNextTick <= 0.0) {
+                            if (currentTick <= seq.lengthTicks) {
+                                if (localTickArray != null) {
+                                    if (currentTick in localTickArray.indices) {
+                                        val notes = localTickArray[currentTick]
+                                        if (notes != null) {
+                                            for (nIdx in notes.indices) {
+                                                triggerNote(notes[nIdx], mode)
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    val notes = localTickMap[currentTick]
+                                    if (notes != null) {
+                                        for (nIdx in notes.indices) {
+                                            triggerNote(notes[nIdx], mode)
+                                        }
+                                    }
+                                }
+                                currentTick++
+                                currentTickVolatile = currentTick
+                                samplesUntilNextTick += samplesPerTick
+                            } else if (activeVoicesCount == 0) {
+                                if (myToken == stopToken) {
+                                    playingFlag = false
+                                    abandonAudioFocus()
+                                    _state.update {
+                                        it.copy(
+                                            isPlaying = false,
+                                            positionMs = seq.durationMs,
+                                            currentTick = seq.lengthTicks,
+                                            activeVoiceCount = 0
+                                        )
+                                    }
+                                    decayVisualizer()
+                                    onTrackCompleted()
+                                }
+                                return@Thread
+                            } else {
+                                samplesUntilNextTick = 1024.0
+                                break
+                            }
+                        }
+                        samplesUntilNextTick -= 1.0
+
+                        var sumL = 0f
+                        var sumR = 0f
+                        var alive = 0
+                        var newMaxIdx = 0
+                        val scanEnd = highestActiveSlot
+                        for (i in 0..scanEnd) {
+                            val slot = voicePool[i]
+                            if (slot.active) {
+                                val s = slot.renderSample()
+                                sumL += s * slot.gainL
+                                sumR += s * slot.gainR
+                                if (slot.active) {
+                                    alive++
+                                    newMaxIdx = i
+                                }
+                            }
+                        }
+                        activeVoicesCount = alive
+                        highestActiveSlot = newMaxIdx
+
+                        // Balanced polyphonic loudness + monotonic C1 soft-knee limiter + focus ducking
+                        var outL = AudioSynthesizer.softLimit(sumL * 1.02f * duck)
+                        var outR = AudioSynthesizer.softLimit(sumR * 1.02f * duck)
+
+                        if (eqOn) {
+                            outL = AudioSynthesizer.softLimit(fiveBandEq.processLeft(outL))
+                            outR = AudioSynthesizer.softLimit(fiveBandEq.processRight(outR))
+                        }
+
+                        if (captureVis) {
+                            val mono = (outL + outR) * 0.5f
+                            val am = abs(mono)
+                            if (am > chunkPeak) chunkPeak = am
+                            if (frame % waveStep == 0) {
+                                val wIdx = frame / waveStep
+                                if (wIdx < 48) wavePreview[wIdx] = mono
+                            }
+                        }
+
+                        val idx = frame shl 1
+                        pcmOut[idx] = (outL * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                        pcmOut[idx + 1] = (outR * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                    }
+
+                    val written = track.write(pcmOut, 0, pcmOut.size)
+                    if (written < 0) break
+
+                    // Only push UI updates while app is visible so background playback uses near-zero CPU!
+                    if (appForeground && myToken == stopToken) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastProgressPush >= 120L) {
+                            lastProgressPush = now
+                            val clampedTick = min(currentTick, seq.lengthTicks)
+                            val posMs = ((clampedTick / seq.tempoTps) * 1000f).toLong()
+                            _state.update {
+                                it.copy(
+                                    positionMs = posMs,
+                                    currentTick = clampedTick,
+                                    activeVoiceCount = activeVoicesCount
+                                )
+                            }
+                        }
+                        if (captureVis && now - lastVisPush >= 48L) {
+                            lastVisPush = now
+                            val shimmerPhase = (now % 100_000L) * 0.003f
+                            for (b in 0 until 24) {
+                                val shimmer = chunkPeak * (0.42f + 0.58f * abs(AudioSynthesizer.fastSin(shimmerPhase + b * 0.07f)))
+                                val target = if (barEnergy[b] > shimmer) barEnergy[b] else shimmer
+                                smoothBars[b] = (smoothBars[b] * 0.52f + target * 0.48f).coerceIn(0.05f, 1f)
+                            }
+                            // Reset accumulated peak energies ONLY after emitting the frame so no note pulse is lost
+                            barEnergy.fill(0f)
+                            frameCounter++
+                            _visualizer.value = VisualizerSnapshot(
+                                bars = smoothBars.copyOf(),
+                                waveform = wavePreview.copyOf(),
+                                activeColors = recentColors.copyOf(),
+                                activeColorCount = colorCount,
+                                peakEnergy = chunkPeak.coerceIn(0f, 1f),
+                                frameId = frameCounter
+                            )
+                        }
+                    }
+                }
+            } catch (_: InterruptedException) {
+                // Normal pause/stop
+            } finally {
+                runCatching {
+                    track.pause()
+                    track.flush()
+                    track.release()
+                }
+            }
+        }, "NoteCraftAudioThread")
+        t.isDaemon = true
+        t.priority = Thread.MAX_PRIORITY
+        audioThread = t
+        t.start()
+    }
+
+    private fun startMediaProgressLoop() {
+        mediaProgressJob?.cancel()
+        mediaProgressJob = scope.launch {
+            var tick = 0
+            while (isActive && playingFlag) {
+                val mp = mediaPlayer ?: break
+                if (appForeground) {
+                    val pos = runCatching { mp.currentPosition.toLong() }.getOrDefault(0L)
+                    _state.update { it.copy(positionMs = pos) }
+                    if (visualizerVisible) {
+                        tick++
+                        val bars = FloatArray(24) { idx ->
+                            (0.18f + 0.62f * abs(sin(tick * 0.24 + idx * 0.52)).toFloat() *
+                                (0.65f + 0.35f * abs(sin(tick * 0.11 - idx)).toFloat()))
+                                .coerceIn(0.08f, 0.96f)
+                        }
+                        val wave = FloatArray(48) { idx ->
+                            (sin(tick * 0.3 + idx * 0.45) * 0.48 * sin(idx / 47.0 * Math.PI)).toFloat()
+                        }
+                        _visualizer.value = VisualizerSnapshot(
+                            bars = bars,
+                            waveform = wave,
+                            activeColors = LongArray(8) { NbsInstrument.fromId(it % 16).colorHex },
+                            activeColorCount = 8,
+                            peakEnergy = bars.average().toFloat(),
+                            frameId = tick.toLong()
+                        )
+                    }
+                }
+                delay(110L)
+            }
+        }
+    }
+
+    private fun applyMediaPlaybackSpeed(multiplier: Float) {
+        val mp = mediaPlayer ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val wasPlaying = mp.isPlaying
+                val params = mp.playbackParams ?: PlaybackParams()
+                params.speed = multiplier.coerceIn(0.25f, 3.0f)
+                mp.playbackParams = params
+                if (!wasPlaying && !playingFlag) mp.pause()
+            }
+        }
+    }
+
+    private fun attachMediaEqualizer(audioSessionId: Int) {
+        runCatching {
+            mediaEqualizer?.release()
+            mediaEqualizer = Equalizer(0, audioSessionId).apply {
+                enabled = eqEnabledVolatile
+            }
+            applyMediaEqualizer()
+        }
+    }
+
+    private fun applyMediaEqualizer() {
+        val eq = mediaEqualizer ?: return
+        runCatching {
+            eq.enabled = eqEnabledVolatile
+            val bandCount = eq.numberOfBands.toInt()
+            val range = eq.bandLevelRange
+            val minMb = range[0].toFloat()
+            val maxMb = range[1].toFloat()
+            for (b in 0 until bandCount) {
+                val srcIdx = ((b.toFloat() / max(bandCount - 1, 1)) * 4f).toInt().coerceIn(0, 4)
+                val db = eqGainsVolatile.getOrElse(srcIdx) { 0f }
+                val mb = ((db / 12f) * maxMb).coerceIn(minMb, maxMb).toInt().toShort()
+                eq.setBandLevel(b.toShort(), mb)
+            }
+        }
+    }
+
+    private fun decayVisualizer() {
+        _visualizer.value = VisualizerSnapshot()
+    }
+}
