@@ -27,13 +27,9 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |.aac     |
 |etc.     |
 
+## What language code I use for
 
-### and support rust now, it will be fast and kotlin stable!
-
-
-## What I use to make NoteCraft
-
-<img src="https://skillicons.dev/icons?i=gemini,kotlin,rust,github" />
+<img src="https://skillicons.dev/icons?i=gemini,kotlin,rust" />
 
 # screenshot
 <p align="left">
@@ -52,6 +48,15 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |Frost Glass (Work on Developer)|
 
 >Theme included Dark and Light
+
+## Plans to improve my app
+
+- [x] add language code rust for feature
+- [ ] make custom backup file
+- [ ] make stable signature app and .yml for making app on github action
+- [x] add new theme, font, and custom feature
+- [ ] improvement Ui Frost glass
+- [x] rewrite code 'down button hub'
 
 >[!WARNING]
 >Sometime my app use temporary key signature, so it will error when installed on android, I'm really sorry about that. maybe I will planning key signature stable for my app and file backup!. just waiting for my release app!
