@@ -54,10 +54,10 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 >Theme included Dark and Light
 
 >[!WARNING]
->Sometime my app use temporary key signature, so it will error when installed on android, I'm really sorry about that. maybe I will planning file backup!. just waiting for my release app!
+>Sometime my app use temporary key signature, so it will error when installed on android, I'm really sorry about that. maybe I will planning key signature stable for my app and file backup!. just waiting for my release app!
 
 >[!NOTE]
 >This app have a bug stay on for update!
 
->[!TIP]
->Nothing my brain was empty
+
+>wut you just read that? or see the release?
