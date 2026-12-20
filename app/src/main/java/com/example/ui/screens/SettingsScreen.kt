@@ -32,15 +32,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Login
@@ -48,7 +51,9 @@ import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -56,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -87,6 +93,7 @@ import com.example.audio.VisualizerStyle
 import com.example.data.AccentPalette
 import com.example.data.AppFontChoice
 import com.example.data.BuiltInWallpaper
+import com.example.data.MotionStyle
 import com.example.data.ThemeMode
 import com.example.data.ThemeStyle
 import com.example.data.UserSettings
@@ -98,18 +105,25 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    discordStatus: String,
     openWorldSignInInitially: Boolean,
     onConsumeWorldSignInTrigger: () -> Unit,
     onSetThemeStyle: (ThemeStyle) -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
+    onSetMotionStyle: (MotionStyle) -> Unit,
     onSetAccent: (AccentPalette) -> Unit,
     onSetFont: (AppFontChoice) -> Unit,
+    onImportCustomFont: (Uri) -> Unit,
+    onClearCustomFont: () -> Unit,
     onSetWallpaper: (BuiltInWallpaper) -> Unit,
     onPickCustomWallpaper: (Uri) -> Unit,
     onSetFrostBlur: (Float) -> Unit,
     onSetAutoFallback: (Boolean) -> Unit,
     onSetVisualizerEnabled: (Boolean) -> Unit,
     onSetVisualizerStyleEnabled: (VisualizerStyle, Boolean) -> Unit,
+    onSetDiscordRpcEnabled: (Boolean) -> Unit,
+    onSetDiscordBridgeUrl: (String) -> Unit,
+    onShareToDiscord: () -> Unit,
     onWorldSessionSynced: (String) -> Unit,
     onWorldSignOut: () -> Unit,
     onOpenEqualizer: () -> Unit,
@@ -119,6 +133,7 @@ fun SettingsScreen(
     val accent = style.accentColor
     val context = LocalContext.current
     var showWorldSignInDialog by remember { mutableStateOf(false) }
+    var bridgeUrlDraft by remember(settings.discordBridgeUrl) { mutableStateOf(settings.discordBridgeUrl) }
 
     LaunchedEffect(openWorldSignInInitially) {
         if (openWorldSignInInitially) {
@@ -134,11 +149,18 @@ fun SettingsScreen(
         if (uri != null) onPickCustomWallpaper(uri)
     }
 
+    // Zero-permission SAF picker for custom .ttf / .otf fonts
+    val fontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportCustomFont(uri)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = 16.dp, end = 16.dp, top = 12.dp,
-            bottom = contentBottomPadding.calculateBottomPadding() + 20.dp
+            start = 16.dp, end = 16.dp, top = 20.dp,
+            bottom = contentBottomPadding.calculateBottomPadding() + 24.dp
         ),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -146,24 +168,26 @@ fun SettingsScreen(
             Column {
                 Text("Settings", style = MaterialTheme.typography.displaySmall)
                 Text(
-                    "Personalize theme, glass, wallpaper, colors & fonts",
+                    "Theme, motion, fonts, Discord presence & accounts",
                     style = MaterialTheme.typography.bodySmall,
                     color = style.subtleText
                 )
             }
         }
 
-        // Theme Style & Mode Matrix (4 combinations: M3 Light/Dark & Frost Glass Light/Dark)
+        // Theme Style & Mode Matrix (6 combinations: M3, M3 Expressive & Frost Glass, Light/Dark)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Style, contentDescription = null, tint = accent)
-                    Text("Theme Appearance (4 Modes)", style = MaterialTheme.typography.titleMedium)
+                    Text("Theme Appearance (6 Modes)", style = MaterialTheme.typography.titleMedium)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 val combos = listOf(
                     Triple(ThemeStyle.MATERIAL3, ThemeMode.LIGHT, "Material 3 Light"),
                     Triple(ThemeStyle.MATERIAL3, ThemeMode.DARK, "Material 3 Dark"),
+                    Triple(ThemeStyle.MATERIAL3_EXPRESSIVE, ThemeMode.LIGHT, "M3 Expressive Light"),
+                    Triple(ThemeStyle.MATERIAL3_EXPRESSIVE, ThemeMode.DARK, "M3 Expressive Dark"),
                     Triple(ThemeStyle.FROST_GLASS, ThemeMode.LIGHT, "Frost Glass Light"),
                     Triple(ThemeStyle.FROST_GLASS, ThemeMode.DARK, "Frost Glass Dark")
                 )
@@ -206,6 +230,56 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Motion & Transition Effects
+        item {
+            GlassCard(modifier = Modifier.fillMaxWidth().testTag("settings_motion_card")) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Animation, contentDescription = null, tint = accent)
+                    Column {
+                        Text("Motion & Transitions", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Applies to tabs, dock indicator & Now Playing",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = style.subtleText
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MotionStyle.entries.forEach { motion ->
+                        val selected = settings.motionStyle == motion
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    if (selected) accent.copy(alpha = 0.20f)
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                )
+                                .border(
+                                    width = if (selected) 1.5.dp else 0.dp,
+                                    color = if (selected) accent else Color.Transparent,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSetMotionStyle(motion) }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("motion_${motion.name.lowercase()}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column {
+                                Text(motion.label, style = MaterialTheme.typography.titleSmall)
+                                Text(motion.subtitle, style = MaterialTheme.typography.bodySmall, color = style.subtleText)
+                            }
+                            if (selected) {
+                                Icon(Icons.Rounded.Check, contentDescription = null, tint = accent)
                             }
                         }
                     }
@@ -334,7 +408,7 @@ fun SettingsScreen(
             }
         }
 
-        // Custom Local Fonts (bundled via font-util)
+        // Local Bundled Fonts (Inter, Cal Sans, Google Sans, etc.) + Custom .ttf Import
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -342,8 +416,46 @@ fun SettingsScreen(
                     Text("Custom Typography Font", style = MaterialTheme.typography.titleMedium)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = { fontPicker.launch(arrayOf("*/*")) },
+                        modifier = Modifier.weight(1f).testTag("import_custom_ttf_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.UploadFile,
+                            contentDescription = stringResource(R.string.cd_import_font),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            if (settings.customFontName.isNotBlank()) "Replace .ttf (${settings.customFontName})"
+                            else "Import Custom .ttf Font",
+                            maxLines = 1
+                        )
+                    }
+                    if (settings.customFontPath != null) {
+                        IconButton(
+                            onClick = onClearCustomFont,
+                            modifier = Modifier.testTag("clear_custom_ttf_button")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = stringResource(R.string.cd_clear_font),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     AppFontChoice.entries.forEach { font ->
+                        val isCustom = font == AppFontChoice.CUSTOM_TTF
+                        val customAvailable = !settings.customFontPath.isNullOrBlank()
+                        if (isCustom && !customAvailable) return@forEach
                         val selected = settings.fontChoice == font
                         Row(
                             modifier = Modifier
@@ -366,11 +478,13 @@ fun SettingsScreen(
                         ) {
                             Column {
                                 Text(
-                                    text = font.label,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFamily = fontFamilyFor(font))
+                                    text = if (isCustom) settings.customFontName.ifBlank { font.label } else font.label,
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFamily = fontFamilyFor(font, settings.customFontPath)
+                                    )
                                 )
                                 Text(
-                                    text = font.subtitle,
+                                    text = if (isCustom) "Imported local .ttf/.otf font" else font.subtitle,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = style.subtleText
                                 )
@@ -380,6 +494,81 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Discord Rich Presence
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("settings_discord_rpc_card"),
+                borderAccent = if (settings.discordRpcEnabled) accent.copy(alpha = 0.6f) else null
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Headset, contentDescription = null, tint = accent)
+                        Column {
+                            Text("Discord Rich Presence", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = discordStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.discordRpcEnabled) accent else style.subtleText
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = settings.discordRpcEnabled,
+                        onCheckedChange = onSetDiscordRpcEnabled,
+                        modifier = Modifier.testTag("discord_rpc_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Publishes live Android media broadcasts for Discord RPC bridges (e.g. Kizzy) or your own HTTP RPC bridge endpoint.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = bridgeUrlDraft,
+                        onValueChange = { bridgeUrlDraft = it },
+                        label = { Text("RPC Bridge URL (Optional)") },
+                        placeholder = { Text("http://127.0.0.1:8787/rpc") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("discord_bridge_url_input")
+                    )
+                    OutlinedButton(
+                        onClick = { onSetDiscordBridgeUrl(bridgeUrlDraft) },
+                        modifier = Modifier.testTag("discord_bridge_save_button")
+                    ) {
+                        Text("Save")
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Button(
+                    onClick = onShareToDiscord,
+                    modifier = Modifier.fillMaxWidth().testTag("discord_share_button")
+                ) {
+                    Icon(
+                        Icons.Rounded.Share,
+                        contentDescription = stringResource(R.string.cd_discord_share),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Share Now Playing to Discord")
                 }
             }
         }

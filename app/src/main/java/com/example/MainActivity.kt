@@ -14,15 +14,17 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,14 +33,18 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -57,9 +63,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
@@ -77,11 +80,15 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -89,6 +96,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.MainDestination
 import com.example.ui.NoteCraftViewModel
+import com.example.ui.components.ConnectivityPulseOverlay
 import com.example.ui.components.MiniPlayerHost
 import com.example.ui.components.NoteCraftBackdrop
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -104,6 +112,10 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TrackDiagnosticsDialog
 import com.example.ui.theme.LocalNoteCraftStyle
 import com.example.ui.theme.NoteCraftTheme
+import com.example.ui.theme.nowPlayingEnter
+import com.example.ui.theme.nowPlayingExit
+import com.example.ui.theme.screenContentTransform
+import com.example.ui.theme.tabSpringSpec
 
 private data class NavItem(
     val dest: MainDestination,
@@ -183,6 +195,8 @@ private fun NoteCraftApp(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val albums by viewModel.albums.collectAsStateWithLifecycle()
     val trackAlbums by viewModel.trackAlbums.collectAsStateWithLifecycle()
+    val isOnline by viewModel.isOnline.collectAsStateWithLifecycle()
+    val discordStatus by viewModel.discordStatus.collectAsStateWithLifecycle()
     val isPlaying by remember(viewModel) {
         viewModel.playbackState.map { it.isPlaying }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(initialValue = false)
@@ -297,7 +311,7 @@ private fun NoteCraftApp(
                             containerColor = style.accentColor,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
-                                .padding(bottom = if (ui.currentTrack != null && !useRail) 68.dp else 0.dp)
+                                .padding(bottom = if (ui.currentTrack != null && useRail) 72.dp else 0.dp)
                                 .testTag("fab_import_file")
                         ) {
                             Icon(
@@ -307,12 +321,14 @@ private fun NoteCraftApp(
                         }
                     }
                 },
-                bottomBar = {
+                                bottomBar = {
                     if (!useRail && !ui.isNowPlayingOpen) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .navigationBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             ui.currentTrack?.let { current ->
                                 MiniPlayerHost(
@@ -321,169 +337,190 @@ private fun NoteCraftApp(
                                     onExpand = { viewModel.setNowPlayingOpen(true) },
                                     onTogglePlay = { viewModel.togglePlayPause() },
                                     onPrev = { viewModel.skipPrevious() },
-                                    onNext = { viewModel.skipNext() },
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    onNext = { viewModel.skipNext() }
                                 )
                             }
-                            NavigationBar(
+                            FloatingRoundedDock(
+                                selectedDest = ui.currentDestination,
+                                motionStyle = settings.motionStyle,
+                                onSelect = viewModel::navigate
+                            )
+                        }
+                    }
+                }
+            ) { innerPadding ->
+                val topClearance = innerPadding.calculateTopPadding() + 10.dp
+                val railInsets = WindowInsets.statusBars
+                    .union(WindowInsets.displayCutout)
+                    .union(WindowInsets.navigationBars)
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = topClearance)
+                ) {
+                    if (useRail) {
+                        val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
+                            Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .windowInsetsPadding(railInsets)
+                                .padding(start = 12.dp, top = 8.dp, bottom = 14.dp, end = 4.dp)
+                        ) {
+                            NavigationRail(
                                 containerColor = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface,
-                                tonalElevation = 0.dp,
-                                windowInsets = WindowInsets(0, 0, 0, 0)
+                                windowInsets = WindowInsets(0, 0, 0, 0),
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .shadow(if (style.isDark) 8.dp else 4.dp, RoundedCornerShape(28.dp))
+                                    .clip(RoundedCornerShape(28.dp))
+                                    .border(1.dp, borderBrush, RoundedCornerShape(28.dp))
                             ) {
+                                Spacer(modifier = Modifier.height(14.dp))
                                 NAV_ITEMS.forEach { item ->
                                     val selected = ui.currentDestination == item.dest
-                                    NavigationBarItem(
+                                    val iconScale by animateFloatAsState(
+                                        targetValue = if (selected) 1.12f else 1.0f,
+                                        animationSpec = tabSpringSpec(settings.motionStyle),
+                                        label = "rail_scale"
+                                    )
+                                    NavigationRailItem(
                                         selected = selected,
                                         onClick = { viewModel.navigate(item.dest) },
                                         icon = {
                                             Icon(
-                                                imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
-                                                contentDescription = stringResource(item.labelRes)
+                                                if (selected) item.selectedIcon else item.unselectedIcon,
+                                                contentDescription = stringResource(item.labelRes),
+                                                modifier = Modifier.graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
                                             )
                                         },
                                         label = {
                                             Text(
-                                                text = stringResource(item.labelRes),
-                                                maxLines = 1
+                                                stringResource(item.labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         },
-                                        colors = NavigationBarItemDefaults.colors(
-                                            selectedIconColor = style.accentColor,
-                                            selectedTextColor = style.accentColor,
-                                            indicatorColor = style.accentSoft,
-                                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                        ),
-                                        modifier = Modifier.testTag("nav_${item.dest.route}")
+                                        modifier = Modifier.testTag("rail_${item.dest.route}")
                                     )
                                 }
                             }
                         }
                     }
-                }
-            ) { innerPadding ->
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = innerPadding.calculateTopPadding())
-                ) {
-                    if (useRail) {
-                        NavigationRail(
-                            containerColor = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface,
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .windowInsetsPadding(WindowInsets.safeDrawing)
-                        ) {
-                            Spacer(modifier = Modifier.height(12.dp))
-                            NAV_ITEMS.forEach { item ->
-                                val selected = ui.currentDestination == item.dest
-                                NavigationRailItem(
-                                    selected = selected,
-                                    onClick = { viewModel.navigate(item.dest) },
-                                    icon = {
-                                        Icon(
-                                            if (selected) item.selectedIcon else item.unselectedIcon,
-                                            contentDescription = stringResource(item.labelRes)
-                                        )
-                                    },
-                                    label = { Text(stringResource(item.labelRes)) },
-                                    modifier = Modifier.testTag("rail_${item.dest.route}")
-                                )
-                            }
-                        }
-                    }
 
                     val bodyBottomPad = PaddingValues(
-                        bottom = innerPadding.calculateBottomPadding() + if (useRail && ui.currentTrack != null && !ui.isNowPlayingOpen) 76.dp else 0.dp
+                        bottom = innerPadding.calculateBottomPadding() + if (useRail && ui.currentTrack != null && !ui.isNowPlayingOpen) 86.dp else 14.dp
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        when (ui.currentDestination) {
-                            MainDestination.LIBRARY -> LibraryScreen(
-                                tracks = tracks,
-                                albums = albums,
-                                trackAlbums = trackAlbums,
-                                queueCount = ui.queue.size,
-                                currentTrackId = ui.currentTrack?.id,
-                                isPlaying = isPlaying,
-                                searchQuery = ui.librarySearch,
-                                formatFilter = ui.selectedFormatFilter,
-                                onSearchChange = viewModel::setLibrarySearch,
-                                onFilterChange = viewModel::setFormatFilter,
-                                onPlayTrack = viewModel::playTrack,
-                                onAddToQueue = viewModel::addToQueue,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onDeleteTrack = viewModel::deleteTrack,
-                                onSetTrackAlbums = viewModel::setTrackAlbums,
-                                onConvertExport = viewModel::convertAndShareCurrentTrack,
-                                onImportClick = { filePicker.launch(arrayOf("*/*")) },
-                                onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
-                                onOpenQueue = { viewModel.setQueueOpen(true) },
-                                contentBottomPadding = bodyBottomPad
-                            )
-                            MainDestination.ALBUMS -> AlbumsScreen(
-                                tracks = tracks,
-                                albums = albums,
-                                trackAlbums = trackAlbums,
-                                selectedAlbum = ui.selectedAlbumFilter,
-                                currentTrackId = ui.currentTrack?.id,
-                                isPlaying = isPlaying,
-                                onSelectAlbum = viewModel::openAlbum,
-                                onCreateAlbum = viewModel::createAlbum,
-                                onToggleAlbumFavorite = viewModel::toggleAlbumFavorite,
-                                onPlayTrack = viewModel::playTrack,
-                                onAddToQueue = viewModel::addToQueue,
-                                onSetTrackAlbums = viewModel::setTrackAlbums,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onConvertExport = viewModel::convertAndShareCurrentTrack,
-                                onDeleteTrack = viewModel::deleteTrack,
-                                contentBottomPadding = bodyBottomPad
-                            )
-                            MainDestination.DISCOVER -> DiscoverWorldScreen(
-                                query = ui.worldQuery,
-                                worldState = ui.worldState,
-                                downloadingIds = ui.downloadingIds,
-                                isSignedIn = settings.worldSignedIn,
-                                onQueryChange = viewModel::setWorldQuery,
-                                onSearch = viewModel::searchNoteBlockWorld,
-                                onDownloadSong = viewModel::downloadWorldSong,
-                                onDownloadUrl = viewModel::downloadDirectUrl,
-                                onNavigateToSettingsSignIn = viewModel::openSettingsForWorldSignIn,
-                                onSessionCookiesUpdated = { viewModel.refreshWorldSessionFromCookies(retrySearch = false) },
-                                contentBottomPadding = bodyBottomPad
-                            )
-                            MainDestination.HISTORY -> HistoryAndFavoritesScreen(
-                                history = history,
-                                favorites = favorites,
-                                mostPlayed = mostPlayed,
-                                allTracks = tracks,
-                                currentTrackId = ui.currentTrack?.id,
-                                isPlaying = isPlaying,
-                                onPlayHistoryItem = viewModel::playHistoryItem,
-                                onPlayTrack = viewModel::playTrack,
-                                onAddToQueue = viewModel::addToQueue,
-                                onToggleFavorite = viewModel::toggleFavorite,
-                                onClearHistory = viewModel::clearHistory,
-                                contentBottomPadding = bodyBottomPad
-                            )
-                            MainDestination.SETTINGS -> SettingsScreen(
-                                settings = settings,
-                                openWorldSignInInitially = ui.openWorldSignInSheet,
-                                onConsumeWorldSignInTrigger = viewModel::consumeOpenWorldSignInSheet,
-                                onSetThemeStyle = viewModel::setThemeStyle,
-                                onSetThemeMode = viewModel::setThemeMode,
-                                onSetAccent = viewModel::setAccent,
-                                onSetFont = viewModel::setFont,
-                                onSetWallpaper = viewModel::setWallpaper,
-                                onPickCustomWallpaper = viewModel::setCustomWallpaper,
-                                onSetFrostBlur = viewModel::setFrostBlur,
-                                onSetAutoFallback = viewModel::setAutoFallbackRepair,
-                                onSetVisualizerEnabled = viewModel::setVisualizerEnabled,
-                                onSetVisualizerStyleEnabled = viewModel::setVisualizerStyleEnabled,
-                                onWorldSessionSynced = { label -> viewModel.refreshWorldSessionFromCookies(label, retrySearch = true) },
-                                onWorldSignOut = viewModel::signOutWorld,
-                                onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
-                                contentBottomPadding = bodyBottomPad
-                            )
+                        AnimatedContent(
+                            targetState = ui.currentDestination,
+                            transitionSpec = {
+                                val fromIdx = NAV_ITEMS.indexOfFirst { it.dest == initialState }
+                                val toIdx = NAV_ITEMS.indexOfFirst { it.dest == targetState }
+                                screenContentTransform(settings.motionStyle, forward = toIdx >= fromIdx)
+                            },
+                            label = "main_tab_transition"
+                        ) { dest ->
+                            when (dest) {
+                                MainDestination.LIBRARY -> LibraryScreen(
+                                    tracks = tracks,
+                                    albums = albums,
+                                    trackAlbums = trackAlbums,
+                                    queueCount = ui.queue.size,
+                                    currentTrackId = ui.currentTrack?.id,
+                                    isPlaying = isPlaying,
+                                    searchQuery = ui.librarySearch,
+                                    formatFilter = ui.selectedFormatFilter,
+                                    onSearchChange = viewModel::setLibrarySearch,
+                                    onFilterChange = viewModel::setFormatFilter,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onDeleteTrack = viewModel::deleteTrack,
+                                    onSetTrackAlbums = viewModel::setTrackAlbums,
+                                    onConvertExport = viewModel::convertAndShareCurrentTrack,
+                                    onImportClick = { filePicker.launch(arrayOf("*/*")) },
+                                    onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
+                                    onOpenQueue = { viewModel.setQueueOpen(true) },
+                                    contentBottomPadding = bodyBottomPad
+                                )
+                                MainDestination.ALBUMS -> AlbumsScreen(
+                                    tracks = tracks,
+                                    albums = albums,
+                                    trackAlbums = trackAlbums,
+                                    selectedAlbum = ui.selectedAlbumFilter,
+                                    currentTrackId = ui.currentTrack?.id,
+                                    isPlaying = isPlaying,
+                                    onSelectAlbum = viewModel::openAlbum,
+                                    onCreateAlbum = viewModel::createAlbum,
+                                    onToggleAlbumFavorite = viewModel::toggleAlbumFavorite,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onSetTrackAlbums = viewModel::setTrackAlbums,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onConvertExport = viewModel::convertAndShareCurrentTrack,
+                                    onDeleteTrack = viewModel::deleteTrack,
+                                    contentBottomPadding = bodyBottomPad
+                                )
+                                MainDestination.DISCOVER -> DiscoverWorldScreen(
+                                    query = ui.worldQuery,
+                                    worldState = ui.worldState,
+                                    downloadingIds = ui.downloadingIds,
+                                    isSignedIn = settings.worldSignedIn,
+                                    onQueryChange = viewModel::setWorldQuery,
+                                    onSearch = viewModel::searchNoteBlockWorld,
+                                    onDownloadSong = viewModel::downloadWorldSong,
+                                    onDownloadUrl = viewModel::downloadDirectUrl,
+                                    onNavigateToSettingsSignIn = viewModel::openSettingsForWorldSignIn,
+                                    onSessionCookiesUpdated = { viewModel.refreshWorldSessionFromCookies(retrySearch = false) },
+                                    contentBottomPadding = bodyBottomPad
+                                )
+                                MainDestination.HISTORY -> HistoryAndFavoritesScreen(
+                                    history = history,
+                                    favorites = favorites,
+                                    mostPlayed = mostPlayed,
+                                    allTracks = tracks,
+                                    currentTrackId = ui.currentTrack?.id,
+                                    isPlaying = isPlaying,
+                                    onPlayHistoryItem = viewModel::playHistoryItem,
+                                    onPlayTrack = viewModel::playTrack,
+                                    onAddToQueue = viewModel::addToQueue,
+                                    onToggleFavorite = viewModel::toggleFavorite,
+                                    onClearHistory = viewModel::clearHistory,
+                                    contentBottomPadding = bodyBottomPad
+                                )
+                                MainDestination.SETTINGS -> SettingsScreen(
+                                    settings = settings,
+                                    discordStatus = discordStatus,
+                                    openWorldSignInInitially = ui.openWorldSignInSheet,
+                                    onConsumeWorldSignInTrigger = viewModel::consumeOpenWorldSignInSheet,
+                                    onSetThemeStyle = viewModel::setThemeStyle,
+                                    onSetThemeMode = viewModel::setThemeMode,
+                                    onSetMotionStyle = viewModel::setMotionStyle,
+                                    onSetAccent = viewModel::setAccent,
+                                    onSetFont = viewModel::setFont,
+                                    onImportCustomFont = viewModel::importCustomTtfFont,
+                                    onClearCustomFont = viewModel::clearCustomFont,
+                                    onSetWallpaper = viewModel::setWallpaper,
+                                    onPickCustomWallpaper = viewModel::setCustomWallpaper,
+                                    onSetFrostBlur = viewModel::setFrostBlur,
+                                    onSetAutoFallback = viewModel::setAutoFallbackRepair,
+                                    onSetVisualizerEnabled = viewModel::setVisualizerEnabled,
+                                    onSetVisualizerStyleEnabled = viewModel::setVisualizerStyleEnabled,
+                                    onSetDiscordRpcEnabled = viewModel::setDiscordRpcEnabled,
+                                    onSetDiscordBridgeUrl = viewModel::setDiscordBridgeUrl,
+                                    onShareToDiscord = viewModel::shareNowPlayingToDiscord,
+                                    onWorldSessionSynced = { label -> viewModel.refreshWorldSessionFromCookies(label, retrySearch = true) },
+                                    onWorldSignOut = viewModel::signOutWorld,
+                                    onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
+                                    contentBottomPadding = bodyBottomPad
+                                )
+                            }
                         }
 
                         if (useRail && !ui.isNowPlayingOpen) {
@@ -497,7 +534,7 @@ private fun NoteCraftApp(
                                     onNext = { viewModel.skipNext() },
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
-                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                        .padding(horizontal = 16.dp, vertical = 12.dp)
                                         .navigationBarsPadding()
                                 )
                             }
@@ -506,11 +543,11 @@ private fun NoteCraftApp(
                 }
             }
 
-            // Full-screen Now Playing Overlay
+            // Full-screen Now Playing Overlay driven by user's selected MotionStyle
             AnimatedVisibility(
                 visible = ui.isNowPlayingOpen && ui.currentTrack != null,
-                enter = slideInVertically { it } + fadeIn(),
-                exit = slideOutVertically { it } + fadeOut()
+                enter = nowPlayingEnter(settings.motionStyle),
+                exit = nowPlayingExit(settings.motionStyle)
             ) {
                 ui.currentTrack?.let { current ->
                     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
@@ -581,6 +618,8 @@ private fun NoteCraftApp(
                     }
                 }
             }
+            // Top-to-bottom translucent Online/Offline pulse + 95ms rounded cloud status pill
+            ConnectivityPulseOverlay(isOnline = isOnline)
         }
     }
 
@@ -620,5 +659,75 @@ private fun NoteCraftApp(
             onClearAll = viewModel::clearQueue,
             onDismiss = { viewModel.setQueueOpen(false) }
         )
+    }
+}
+
+@Composable
+private fun FloatingRoundedDock(
+    selectedDest: MainDestination,
+    motionStyle: com.example.data.MotionStyle,
+    onSelect: (MainDestination) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val style = LocalNoteCraftStyle.current
+    val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
+        Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
+    }
+    val dockShape = RoundedCornerShape(30.dp)
+    val dockBg = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(elevation = if (style.isDark) 10.dp else 6.dp, shape = dockShape)
+            .clip(dockShape)
+            .background(dockBg)
+            .border(1.dp, borderBrush, dockShape)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        NAV_ITEMS.forEach { item ->
+            val selected = selectedDest == item.dest
+            val scale by animateFloatAsState(
+                targetValue = if (selected) 1.06f else 1.0f,
+                animationSpec = tabSpringSpec(motionStyle),
+                label = "dock_item_scale"
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(if (selected) style.accentSoft else Color.Transparent)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = androidx.compose.material3.ripple(bounded = true, color = style.accentColor)
+                    ) { onSelect(item.dest) }
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                    .testTag("nav_${item.dest.route}"),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = if (selected) item.selectedIcon else item.unselectedIcon,
+                    contentDescription = stringResource(item.labelRes),
+                    tint = if (selected) style.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = stringResource(item.labelRes),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) style.accentColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }

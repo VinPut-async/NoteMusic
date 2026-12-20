@@ -9,24 +9,54 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AppFontChoice
 
+import java.io.File
+
 val PlusJakartaSansFamily = FontFamily(Font(R.font.plus_jakarta_sans, FontWeight.Normal))
+val InterFamily = FontFamily(Font(R.font.inter, FontWeight.Normal))
+val CalSansFamily = FontFamily(Font(R.font.cal_sans, FontWeight.Normal))
+val GoogleSansFamily = FontFamily(Font(R.font.google_sans, FontWeight.Normal))
 val SpaceGroteskFamily = FontFamily(Font(R.font.space_grotesk, FontWeight.Normal))
 val OutfitFamily = FontFamily(Font(R.font.outfit, FontWeight.Normal))
 val PlayfairDisplayFamily = FontFamily(Font(R.font.playfair_display, FontWeight.Normal))
 val JetBrainsMonoFamily = FontFamily(Font(R.font.jetbrains_mono, FontWeight.Normal))
 val SilkscreenFamily = FontFamily(Font(R.font.silkscreen, FontWeight.Normal))
 
-fun fontFamilyFor(choice: AppFontChoice): FontFamily = when (choice) {
+private var cachedCustomPath: String? = null
+private var cachedCustomMod: Long = -1L
+private var cachedCustomFamily: FontFamily? = null
+
+fun loadCustomFontFamily(path: String?): FontFamily? {
+    if (path.isNullOrBlank()) return null
+    val file = File(path)
+    if (!file.exists() || !file.canRead() || file.length() < 16L) return null
+    val mod = file.lastModified()
+    if (path == cachedCustomPath && mod == cachedCustomMod && cachedCustomFamily != null) {
+        return cachedCustomFamily
+    }
+    val loaded = runCatching { FontFamily(Font(file, FontWeight.Normal)) }.getOrNull()
+    if (loaded != null) {
+        cachedCustomPath = path
+        cachedCustomMod = mod
+        cachedCustomFamily = loaded
+    }
+    return loaded
+}
+
+fun fontFamilyFor(choice: AppFontChoice, customFontPath: String? = null): FontFamily = when (choice) {
     AppFontChoice.PLUS_JAKARTA -> PlusJakartaSansFamily
+    AppFontChoice.INTER -> InterFamily
+    AppFontChoice.CAL_SANS -> CalSansFamily
+    AppFontChoice.GOOGLE_SANS -> GoogleSansFamily
     AppFontChoice.SPACE_GROTESK -> SpaceGroteskFamily
     AppFontChoice.OUTFIT -> OutfitFamily
     AppFontChoice.PLAYFAIR -> PlayfairDisplayFamily
     AppFontChoice.JETBRAINS_MONO -> JetBrainsMonoFamily
     AppFontChoice.SILKSCREEN -> SilkscreenFamily
+    AppFontChoice.CUSTOM_TTF -> loadCustomFontFamily(customFontPath) ?: PlusJakartaSansFamily
 }
 
-fun buildNoteCraftTypography(choice: AppFontChoice): Typography {
-    val display = fontFamilyFor(choice)
+fun buildNoteCraftTypography(choice: AppFontChoice, customFontPath: String? = null): Typography {
+    val display = fontFamilyFor(choice, customFontPath)
     val body = if (choice == AppFontChoice.SILKSCREEN) PlusJakartaSansFamily else display
     val isPixel = choice == AppFontChoice.SILKSCREEN
 

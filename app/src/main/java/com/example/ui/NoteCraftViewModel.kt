@@ -6,7 +6,9 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.provider.OpenableColumns
 import com.example.audio.AudioFileFormat
+import com.example.audio.DiscordPresenceManager
 import com.example.audio.EqPresets
 import com.example.audio.MediaNotificationSnapshot
 import com.example.audio.NoteCraftPlayerEngine
@@ -15,6 +17,7 @@ import com.example.audio.PlaybackEngineState
 import com.example.audio.PlaybackServiceBridge
 import com.example.audio.RepeatMode
 import com.example.audio.SoundEngineMode
+import com.example.audio.TransferNotificationManager
 import com.example.audio.VisualizerSnapshot
 import com.example.audio.VisualizerStyle
 import com.example.data.AccentPalette
@@ -22,6 +25,7 @@ import com.example.data.AlbumEntity
 import com.example.data.AppFontChoice
 import com.example.data.BuiltInWallpaper
 import com.example.data.LibraryRepository
+import com.example.data.MotionStyle
 import com.example.data.NoteBlockWorldRepository
 import com.example.data.NoteCraftDatabase
 import com.example.data.PlayHistoryEntity
@@ -33,6 +37,7 @@ import com.example.data.TrackEntity
 import com.example.data.UserSettings
 import com.example.data.WorldSearchState
 import com.example.data.WorldSongResult
+import com.example.ui.components.NetworkStatusMonitor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -81,6 +86,9 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     val libraryRepo = LibraryRepository(application, db)
     val settingsRepo = SettingsRepository(application)
     private val worldRepo = NoteBlockWorldRepository()
+    private val discordPresence = DiscordPresenceManager(application)
+    private val transferNotifications = TransferNotificationManager(application)
+    private val networkMonitor = NetworkStatusMonitor(application)
 
     private val engine = NoteCraftPlayerEngine(application) {
         viewModelScope.launch { handleTrackCompleted() }
@@ -109,6 +117,8 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     val playbackState: StateFlow<PlaybackEngineState> = engine.state
     val visualizer: StateFlow<VisualizerSnapshot> = engine.visualizer
+    val isOnline: StateFlow<Boolean> = networkMonitor.isOnline
+    val discordStatus: StateFlow<String> = discordPresence.statusMessage
 
     private val _uiState = MutableStateFlow(NoteCraftUiState())
     val uiState: StateFlow<NoteCraftUiState> = _uiState.asStateFlow()
@@ -133,10 +143,6 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             val firstTrack = libraryRepo.allTracks.first().firstOrNull()
             if (firstTrack != null) {
                 loadTrack(firstTrack, autoPlay = false, recordToHistory = false)
-            }
-            // Refresh cookie-backed world session status quietly on startup
-            if (worldRepo.hasSessionCookie() && !saved.worldSignedIn) {
-                settingsRepo.setWorldSession(true, "Web Session")
             }
         }
 
@@ -180,6 +186,36 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                 if (snap != null) {
                     PlaybackServiceBridge.syncAndShow(getApplication(), snap)
                 }
+            }
+        }
+
+        // Sync Discord Rich Presence broadcasts + optional custom RPC HTTP bridge
+        viewModelScope.launch {
+            combine(
+                settings.map { it.discordRpcEnabled to it.discordBridgeUrl }.distinctUntilChanged(),
+                _uiState.map { it.currentTrack }.distinctUntilChanged(),
+                engine.state.map { Triple(it.isPlaying, it.durationMs, it.soundMode) }.distinctUntilChanged()
+            ) { (rpcEnabled, bridgeUrl), track, (playing, dur, mode) ->
+                Triple(rpcEnabled to bridgeUrl, track, Triple(playing, dur, mode))
+            }.collect { (rpcCfg, track, playTuple) ->
+                val (rpcEnabled, bridgeUrl) = rpcCfg
+                val (playing, dur, mode) = playTuple
+                val engineLabel = if (track != null && (track.format == AudioFileFormat.NBS.name || track.format == AudioFileFormat.MIDI.name)) {
+                    mode.label
+                } else {
+                    track?.format ?: "Audio"
+                }
+                discordPresence.publishPresence(
+                    enabled = rpcEnabled,
+                    bridgeUrl = bridgeUrl,
+                    title = track?.title,
+                    author = track?.author,
+                    format = track?.format,
+                    durationMs = if (dur > 0L) dur else (track?.durationMs ?: 0L),
+                    positionMs = engine.state.value.positionMs,
+                    isPlaying = playing,
+                    engineLabel = engineLabel
+                )
             }
         }
     }
@@ -525,13 +561,31 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun importUri(uri: Uri, playImmediately: Boolean = true) {
         viewModelScope.launch {
+            val fileLabel = queryDisplayName(uri) ?: "audio file"
+            transferNotifications.showProgress(
+                notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                title = "Importing into NoteCraft",
+                detail = fileLabel,
+                indeterminate = true,
+                isUpload = true
+            )
             val result = libraryRepo.importFromUri(uri)
             result.onSuccess { track ->
                 val note = if (track.usedFallbackRepair) " (fallback repaired)" else ""
                 _uiState.update { it.copy(statusMessage = "Imported \"${track.title}\"$note") }
+                transferNotifications.showComplete(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Import Complete",
+                    detail = track.title
+                )
                 if (playImmediately) loadTrack(track, autoPlay = true, recordToHistory = true)
             }.onFailure { err ->
                 _uiState.update { it.copy(statusMessage = "Import failed: ${err.message}") }
+                transferNotifications.showError(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Import Failed",
+                    detail = err.message ?: fileLabel
+                )
             }
         }
     }
@@ -541,7 +595,18 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             var importedCount = 0
             var lastTrack: TrackEntity? = null
-            for (uri in uris) {
+            val total = uris.size
+            for ((idx, uri) in uris.withIndex()) {
+                val label = queryDisplayName(uri) ?: "file ${idx + 1}"
+                transferNotifications.showProgress(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Importing ${idx + 1}/$total",
+                    detail = label,
+                    progress = idx,
+                    max = total,
+                    indeterminate = false,
+                    isUpload = true
+                )
                 libraryRepo.importFromUri(uri).onSuccess {
                     importedCount++
                     lastTrack = it
@@ -549,12 +614,34 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             }
             if (importedCount > 0) {
                 _uiState.update { it.copy(statusMessage = "Imported $importedCount file(s).") }
+                transferNotifications.showComplete(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Import Complete",
+                    detail = "Added $importedCount track(s) to NoteCraft"
+                )
                 lastTrack?.let { loadTrack(it, autoPlay = true, recordToHistory = true) }
             } else {
                 _uiState.update { it.copy(statusMessage = "No compatible .nbs, .mid, .ogg, or .opus files found.") }
+                transferNotifications.showError(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Import Failed",
+                    detail = "No compatible audio files found"
+                )
             }
         }
     }
+
+    private fun queryDisplayName(uri: Uri): String? = runCatching {
+        getApplication<Application>().contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }.getOrNull()
 
     fun convertAndShareCurrentTrack(track: TrackEntity) {
         viewModelScope.launch {
@@ -638,6 +725,13 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         if (song.id in _uiState.value.downloadingIds) return
         viewModelScope.launch {
             _uiState.update { it.copy(downloadingIds = it.downloadingIds + song.id) }
+            transferNotifications.showProgress(
+                notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                title = "Downloading from noteblock.world",
+                detail = song.title,
+                indeterminate = true,
+                isUpload = false
+            )
             worldRepo.downloadFile(song.downloadUrl)
                 .onSuccess { (fileName, bytes) ->
                     libraryRepo.importFromBytes(
@@ -647,12 +741,27 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                         sourceUrl = song.webUrl
                     ).onSuccess { track ->
                         _uiState.update { it.copy(statusMessage = "Downloaded \"${track.title}\" from noteblock.world") }
+                        transferNotifications.showComplete(
+                            notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                            title = "Download Complete",
+                            detail = track.title
+                        )
                     }.onFailure { err ->
                         _uiState.update { it.copy(statusMessage = "Saved download failed: ${err.message}") }
+                        transferNotifications.showError(
+                            notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                            title = "Download Save Failed",
+                            detail = err.message ?: song.title
+                        )
                     }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(statusMessage = "Download failed: ${err.message}") }
+                    transferNotifications.showError(
+                        notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                        title = "Download Failed",
+                        detail = err.message ?: song.title
+                    )
                 }
             _uiState.update { it.copy(downloadingIds = it.downloadingIds - song.id) }
         }
@@ -661,7 +770,15 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     fun downloadDirectUrl(url: String, suggestedName: String? = null) {
         if (url.isBlank()) return
         viewModelScope.launch {
+            val label = suggestedName?.takeIf { it.isNotBlank() } ?: "Audio link"
             _uiState.update { it.copy(statusMessage = "Downloading from link...") }
+            transferNotifications.showProgress(
+                notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                title = "Downloading Media",
+                detail = label,
+                indeterminate = true,
+                isUpload = false
+            )
             worldRepo.downloadFile(url)
                 .onSuccess { (fileName, bytes) ->
                     val name = suggestedName?.takeIf { it.isNotBlank() } ?: fileName
@@ -672,13 +789,28 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                         sourceUrl = url
                     ).onSuccess { track ->
                         _uiState.update { it.copy(statusMessage = "Added \"${track.title}\" to library!") }
+                        transferNotifications.showComplete(
+                            notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                            title = "Download Complete",
+                            detail = track.title
+                        )
                         loadTrack(track, autoPlay = true, recordToHistory = true)
                     }.onFailure { err ->
                         _uiState.update { it.copy(statusMessage = "Import error: ${err.message}") }
+                        transferNotifications.showError(
+                            notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                            title = "Download Import Failed",
+                            detail = err.message ?: name
+                        )
                     }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(statusMessage = "Download failed: ${err.message}") }
+                    transferNotifications.showError(
+                        notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                        title = "Download Failed",
+                        detail = err.message ?: label
+                    )
                 }
         }
     }
@@ -686,8 +818,101 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     // --- Settings mutators ---
     fun setThemeStyle(style: ThemeStyle) = viewModelScope.launch { settingsRepo.setThemeStyle(style) }
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { settingsRepo.setThemeMode(mode) }
+    fun setMotionStyle(style: MotionStyle) = viewModelScope.launch { settingsRepo.setMotionStyle(style) }
     fun setAccent(accent: AccentPalette) = viewModelScope.launch { settingsRepo.setAccent(accent) }
     fun setFont(font: AppFontChoice) = viewModelScope.launch { settingsRepo.setFont(font) }
+
+    fun importCustomTtfFont(uri: Uri) = viewModelScope.launch {
+        val ctx = getApplication<Application>()
+        val displayName = queryDisplayName(uri) ?: "custom_font.ttf"
+        transferNotifications.showProgress(
+            notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+            title = "Importing Font",
+            detail = displayName,
+            indeterminate = true,
+            isUpload = true
+        )
+        runCatching {
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                ?: error("Cannot read font file.")
+            if (bytes.size < 16 || bytes.size > 16 * 1024 * 1024) {
+                error("Font file size must be between 16 bytes and 16 MB.")
+            }
+            // Validate OpenType / TrueType magic header bytes
+            val magic = ((bytes[0].toInt() and 0xFF) shl 24) or
+                ((bytes[1].toInt() and 0xFF) shl 16) or
+                ((bytes[2].toInt() and 0xFF) shl 8) or
+                (bytes[3].toInt() and 0xFF)
+            val isValidFont = magic == 0x00010000 || // TrueType
+                magic == 0x4F54544F || // OTTO (OpenType CFF)
+                magic == 0x74727565 || // 'true'
+                magic == 0x74746366    // 'ttcf' (TrueType Collection)
+            if (!isValidFont) {
+                error("File is not a valid .ttf or .otf font.")
+            }
+            val dest = File(ctx.filesDir, "custom_font.ttf")
+            dest.writeBytes(bytes)
+            val cleanName = displayName.substringBeforeLast('.').ifBlank { "Custom Font" }
+            settingsRepo.setCustomFont(dest.absolutePath, cleanName)
+            _uiState.update { it.copy(statusMessage = "Applied font \"$cleanName\"") }
+            transferNotifications.showComplete(
+                notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                title = "Font Imported",
+                detail = cleanName
+            )
+        }.onFailure { err ->
+            _uiState.update { it.copy(statusMessage = "Font import failed: ${err.message}") }
+            transferNotifications.showError(
+                notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                title = "Font Import Failed",
+                detail = err.message ?: displayName
+            )
+        }
+    }
+
+    fun clearCustomFont() = viewModelScope.launch {
+        runCatching {
+            val ctx = getApplication<Application>()
+            File(ctx.filesDir, "custom_font.ttf").delete()
+        }
+        settingsRepo.clearCustomFont()
+        _uiState.update { it.copy(statusMessage = "Custom font removed.") }
+    }
+
+    fun setDiscordRpcEnabled(enabled: Boolean) = viewModelScope.launch {
+        settingsRepo.setDiscordRpcEnabled(enabled)
+    }
+
+    fun setDiscordBridgeUrl(url: String) = viewModelScope.launch {
+        settingsRepo.setDiscordBridgeUrl(url)
+        _uiState.update {
+            it.copy(
+                statusMessage = if (url.isBlank()) "Discord RPC bridge URL cleared." else "Saved Discord RPC bridge URL."
+            )
+        }
+    }
+
+    fun shareNowPlayingToDiscord() {
+        val track = _uiState.value.currentTrack
+        if (track == null) {
+            _uiState.update { it.copy(statusMessage = "Play a track first to share on Discord.") }
+            return
+        }
+        val playState = engine.state.value
+        val engineLabel = if (track.format == AudioFileFormat.NBS.name || track.format == AudioFileFormat.MIDI.name) {
+            playState.soundMode.label
+        } else {
+            track.format
+        }
+        discordPresence.shareNowPlayingToDiscord(
+            title = track.title,
+            author = track.author,
+            format = track.format,
+            isPlaying = playState.isPlaying,
+            engineLabel = engineLabel
+        )
+    }
+
     fun setWallpaper(wp: BuiltInWallpaper) = viewModelScope.launch { settingsRepo.setWallpaper(wp) }
     fun setCustomWallpaper(uri: Uri) = viewModelScope.launch {
         // Copy photo safely into app-private files so URI always remains readable without broad storage perms
@@ -709,6 +934,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsRepo.setVisualizerStyleEnabled(style, enabled) }
 
     override fun onCleared() {
+        networkMonitor.release()
         PlaybackServiceBridge.onPlayPause = null
         PlaybackServiceBridge.onNext = null
         PlaybackServiceBridge.onPrevious = null

@@ -73,6 +73,17 @@ object NativeRustDsp {
         return nativeRenderChunk(handle, outPcm, frames, eqEnabled, duckGain)
     }
 
+    fun readVisualizerFrame(
+        handle: Long,
+        outBars: FloatArray,
+        outWave: FloatArray,
+        outBlocks: FloatArray,
+        outMeta: FloatArray
+    ): Boolean {
+        if (handle == 0L || !isAvailable) return false
+        return nativeGetVisualizerFrame(handle, outBars, outWave, outBlocks, outMeta) == 1
+    }
+
     @JvmStatic private external fun nativeCreateEngine(sampleRate: Int, maxVoices: Int): Long
     @JvmStatic private external fun nativeDestroyEngine(handle: Long)
     @JvmStatic private external fun nativeReset(handle: Long)
@@ -93,5 +104,12 @@ object NativeRustDsp {
         frames: Int,
         eqEnabled: Boolean,
         duckGain: Float
+    ): Int
+    @JvmStatic private external fun nativeGetVisualizerFrame(
+        handle: Long,
+        outBars: FloatArray,
+        outWave: FloatArray,
+        outBlocks: FloatArray,
+        outMeta: FloatArray
     ): Int
 }

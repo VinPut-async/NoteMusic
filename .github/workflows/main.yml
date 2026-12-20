@@ -3,6 +3,9 @@ name: Build NoteCraft Android APK
 on:
   push:
     branches: [main, master]
+    paths-ignore:
+      - "README.md"
+      - "docs/**"
   pull_request:
     branches: [main, master]
   workflow_dispatch:
@@ -20,21 +23,25 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: notecraft-android-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-apk:
     name: Build APK (Kotlin + Rust DSP)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
+
+    env:
+      GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs="-Xmx4g -Dfile.encoding=UTF-8"
+      RUST_BACKTRACE: "1"
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -42,21 +49,36 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+      - name: Configure Android NDK (no extra Node action)
+        id: ndk
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          NDK_VERSION="27.2.12479018"
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
-      - name: Set up Android NDK (for Rust DSP engine)
-        uses: nttld/setup-ndk@v1
-        id: setup-ndk
-        with:
-          ndk-version: r27c
+          NDK_PATH="$SDK_ROOT/ndk/$NDK_VERSION"
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "Installing Android NDK $NDK_VERSION via sdkmanager..."
+            sdkmanager --install "ndk;$NDK_VERSION"
+          else
+            echo "Reusing installed Android NDK $NDK_VERSION"
+          fi
 
-      - name: Set up Rust toolchain with Android targets
+          if [ ! -d "$NDK_PATH" ]; then
+            echo "::error::Failed to locate Android NDK at $NDK_PATH"
+            exit 1
+          fi
+
+          echo "ANDROID_NDK_HOME=$NDK_PATH" >> "$GITHUB_ENV"
+          echo "ndk_path=$NDK_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust toolchain for Android ABIs
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
-      - name: Cache Rust dependencies
+      - name: Cache Rust build artifacts
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: rust/notecraft-dsp
@@ -66,33 +88,69 @@ jobs:
         with:
           tool: cargo-ndk
 
-      - name: Build native Rust DSP library (libnotecraft_dsp.so)
+      - name: Build native Rust DSP library (clean ABI output)
         working-directory: rust/notecraft-dsp
-        env:
-          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
+          set -euo pipefail
+          OUT_DIR="../../app/src/main/jniLibs"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
           cargo ndk \
             --platform 24 \
             -t arm64-v8a \
             -t armeabi-v7a \
             -t x86_64 \
-            -o ../../app/src/main/jniLibs \
+            -o "$OUT_DIR" \
             build --release
+
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            SO_FILE="$OUT_DIR/$abi/libnotecraft_dsp.so"
+            if [ ! -s "$SO_FILE" ]; then
+              echo "::error::Missing or empty native library: $SO_FILE"
+              exit 1
+            fi
+          done
+          ls -lh "$OUT_DIR"/*/libnotecraft_dsp.so
 
       - name: Set up Gradle (with caching)
         uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
 
-      - name: Ensure Gradle wrapper is executable
-        run: chmod +x gradlew
-
-      - name: Prepare debug keystore
+      - name: Read app identity & version metadata
+        id: meta
         run: |
-          if [ -f debug.keystore.base64 ]; then
-            echo "Decoding debug.keystore.base64..."
-            base64 -d debug.keystore.base64 > debug.keystore
-          elif [ ! -f debug.keystore ]; then
-            echo "Generating fallback debug.keystore..."
-            keytool -genkeypair -v \
+          set -euo pipefail
+          APP_ID=$(grep -oP 'applicationId\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          VER_CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          VER_NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          echo "app_id=${APP_ID:-unknown}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${VER_CODE:-0}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VER_NAME:-0.0}" >> "$GITHUB_OUTPUT"
+          chmod +x gradlew
+
+      - name: Prepare consistent Debug Keystore (prevents update signature conflicts)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
+        id: debug_ks
+        env:
+          SECRET_DEBUG_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -n "$SECRET_DEBUG_KS_B64" ]; then
+            echo "Using persistent DEBUG_KEYSTORE_BASE64 from GitHub Secrets..."
+            printf '%s' "$SECRET_DEBUG_KS_B64" | tr -d '\r\n ' | base64 -d > debug.keystore
+            KS_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+          elif [ -s debug.keystore.base64 ]; then
+            echo "Decoding persistent debug.keystore.base64 from repository..."
+            tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            KS_SOURCE="Repository (debug.keystore.base64)"
+          elif [ -s debug.keystore ]; then
+            echo "Using existing debug.keystore file..."
+            KS_SOURCE="Repository (debug.keystore)"
+          else
+            echo "::warning::No persistent debug.keystore found! Generating a temporary keystore — updates installed over older APKs will conflict unless you keep debug.keystore.base64 in the repo or set DEBUG_KEYSTORE_BASE64 secret."
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -101,45 +159,130 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
+            KS_SOURCE="Ephemeral generated (not persistent)"
           fi
+
+          SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//')
+          echo "source=$KS_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256:-unavailable}" >> "$GITHUB_OUTPUT"
+          echo "Signing cert source: $KS_SOURCE"
+          echo "Signing cert SHA-256: ${SHA256:-unavailable}"
 
       - name: Build Debug APK
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
+      - name: Write Debug Build Summary
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
+        run: |
+          {
+            echo "### NoteCraft Debug APK Build"
+            echo "- **Application ID:** \`${{ steps.meta.outputs.app_id }}\`"
+            echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (\`versionCode = ${{ steps.meta.outputs.version_code }}\`)"
+            echo "- **Signing Key Source:** ${{ steps.debug_ks.outputs.source }}"
+            echo "- **Signing SHA-256:** \`${{ steps.debug_ks.outputs.sha256 }}\`"
+            echo "- **Rust DSP ABIs:** \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`"
+            echo "> Keep the same \`debug.keystore.base64\` (or \`DEBUG_KEYSTORE_BASE64\` secret) so every APK updates cleanly without signature conflicts."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload Debug APK artifact
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: NoteCraft-debug-apk
+          name: NoteCraft-v${{ steps.meta.outputs.version_name }}-vc${{ steps.meta.outputs.version_code }}-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
+          overwrite: true
           retention-days: 30
 
-      - name: Prepare Release keystore (if configured in GitHub Secrets)
+      - name: Prepare Release Keystore (Secrets or persistent fallback)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        id: release_ks
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          SECRET_DEBUG_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Add KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD in GitHub Secrets to build a signed release APK."
-            exit 1
+          set -euo pipefail
+          OUT_KS="$RUNNER_TEMP/my-upload-key.jks"
+          rm -f "$OUT_KS"
+
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASSWORD" ] && [ -n "$SECRET_KEY_PASSWORD" ]; then
+            echo "Decoding release upload keystore from GitHub Secrets..."
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$OUT_KS"
+            USE_STORE_PASS="$SECRET_STORE_PASSWORD"
+            USE_KEY_PASS="$SECRET_KEY_PASSWORD"
+            KS_SOURCE="GitHub Secrets (KEYSTORE_BASE64)"
+          else
+            echo "::warning::KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD are not all set in GitHub Secrets. Signing release APK with your persistent debug.keystore.base64 (alias remapped to 'upload' in temp) so the build succeeds and updates cleanly without signature conflicts."
+            if [ -n "$SECRET_DEBUG_KS_B64" ]; then
+              printf '%s' "$SECRET_DEBUG_KS_B64" | tr -d '\r\n ' | base64 -d > "$OUT_KS"
+              KS_SOURCE="Fallback: GitHub Secret (DEBUG_KEYSTORE_BASE64)"
+            elif [ -s debug.keystore.base64 ]; then
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > "$OUT_KS"
+              KS_SOURCE="Fallback: Repository (debug.keystore.base64)"
+            elif [ -s debug.keystore ]; then
+              cp debug.keystore "$OUT_KS"
+              KS_SOURCE="Fallback: Repository (debug.keystore)"
+            else
+              echo "::warning::No persistent keystore found; generating temporary release keystore."
+              keytool -genkeypair -noprompt \
+                -keystore "$OUT_KS" \
+                -storepass android \
+                -alias upload \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=NoteCraft CI,O=NoteCraft,C=US"
+              KS_SOURCE="Fallback: Temporary generated keystore"
+            fi
+
+            if keytool -list -keystore "$OUT_KS" -storepass android -alias androiddebugkey > /dev/null 2>&1; then
+              keytool -changealias \
+                -keystore "$OUT_KS" \
+                -alias androiddebugkey \
+                -destalias upload \
+                -storepass android \
+                -keypass android
+            fi
+            USE_STORE_PASS="android"
+            USE_KEY_PASS="android"
           fi
-          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/my-upload-key.jks"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/my-upload-key.jks" >> "$GITHUB_ENV"
+
+          SHA256=$(keytool -list -v -keystore "$OUT_KS" -storepass "$USE_STORE_PASS" -alias upload | grep -m1 "SHA256:" | sed 's/.*SHA256:[[:space:]]*//')
+          echo "KEYSTORE_PATH=$OUT_KS" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$USE_STORE_PASS" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$USE_KEY_PASS" >> "$GITHUB_ENV"
+          echo "source=$KS_SOURCE" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256:-unavailable}" >> "$GITHUB_OUTPUT"
+          echo "Release signing source: $KS_SOURCE"
+          echo "Release signing SHA-256: ${SHA256:-unavailable}"
 
       - name: Build Release APK
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
-        env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
+
+      - name: Write Release Build Summary
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        run: |
+          {
+            echo "### NoteCraft Release APK Build"
+            echo "- **Application ID:** \`${{ steps.meta.outputs.app_id }}\`"
+            echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (\`versionCode = ${{ steps.meta.outputs.version_code }}\`)"
+            echo "- **Signing Key Source:** ${{ steps.release_ks.outputs.source }}"
+            echo "- **Signing SHA-256:** \`${{ steps.release_ks.outputs.sha256 }}\`"
+            echo "- **Rust DSP ABIs:** \`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`"
+            echo "> Add \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` in GitHub Secrets anytime to sign with a dedicated Play upload key."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Release APK artifact
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: NoteCraft-release-apk
+          name: NoteCraft-v${{ steps.meta.outputs.version_name }}-vc${{ steps.meta.outputs.version_code }}-release
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
+          overwrite: true
           retention-days: 30

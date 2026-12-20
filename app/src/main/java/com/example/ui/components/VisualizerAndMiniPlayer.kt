@@ -34,9 +34,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -139,6 +141,70 @@ fun InteractiveAudioVisualizer(
         Brush.horizontalGradient(listOf(accent, secondary, accent))
     }
 
+    // Preallocated UI smoothing buffers interpolated at 60/120 FPS from Rust/Kotlin snapshots
+    val dispBars = remember { FloatArray(24) { 0.06f } }
+    val dispWave = remember { FloatArray(48) { 0f } }
+    val dispBlocks = remember { FloatArray(8) { 0.06f } }
+    val dispPulse = remember { floatArrayOf(0f) }
+    var renderTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isPlaying, snapshot.frameId) {
+        var lastNs = 0L
+        var settledFrames = 0
+        while (settledFrames < 4) {
+            withFrameNanos { nowNs ->
+                val dt = if (lastNs == 0L) 0.016f else ((nowNs - lastNs) / 1_000_000_000f).coerceIn(0.004f, 0.05f)
+                lastNs = nowNs
+                val kFast = (1f - kotlin.math.exp(-dt * 18f)).coerceIn(0.08f, 0.85f)
+                val kSlow = (1f - kotlin.math.exp(-dt * 9f)).coerceIn(0.05f, 0.65f)
+                var maxDelta = 0f
+
+                val srcBars = snapshot.bars
+                for (i in 0 until 24) {
+                    val target = if (isPlaying && i < srcBars.size) srcBars[i] else 0.05f
+                    val k = if (target > dispBars[i]) kFast else kSlow
+                    val diff = target - dispBars[i]
+                    dispBars[i] += diff * k
+                    val ad = kotlin.math.abs(diff)
+                    if (ad > maxDelta) maxDelta = ad
+                }
+
+                val srcWave = snapshot.waveform
+                for (i in 0 until 48) {
+                    val target = if (isPlaying && i < srcWave.size) srcWave[i] else 0f
+                    val diff = target - dispWave[i]
+                    dispWave[i] += diff * kFast
+                    val ad = kotlin.math.abs(diff)
+                    if (ad > maxDelta) maxDelta = ad
+                }
+
+                val srcBlocks = snapshot.blocks
+                for (i in 0 until 8) {
+                    val target = if (isPlaying && i < srcBlocks.size) srcBlocks[i] else 0.05f
+                    val k = if (target > dispBlocks[i]) kFast else kSlow
+                    val diff = target - dispBlocks[i]
+                    dispBlocks[i] += diff * k
+                    val ad = kotlin.math.abs(diff)
+                    if (ad > maxDelta) maxDelta = ad
+                }
+
+                val targetPulse = if (isPlaying) snapshot.pulse else 0f
+                val pDiff = targetPulse - dispPulse[0]
+                dispPulse[0] += pDiff * (if (targetPulse > dispPulse[0]) kFast else kSlow)
+                val ap = kotlin.math.abs(pDiff)
+                if (ap > maxDelta) maxDelta = ap
+
+                renderTick++
+                if (!isPlaying && maxDelta < 0.004f) {
+                    settledFrames++
+                } else {
+                    settledFrames = 0
+                }
+            }
+            if (isPlaying && settledFrames > 2) break
+        }
+    }
+
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
@@ -153,10 +219,12 @@ fun InteractiveAudioVisualizer(
             .testTag("audio_visualizer")
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(18.dp)) {
+            // Read renderTick so Canvas redraws smoothly on interpolated display frames
+            @Suppress("UNUSED_VARIABLE")
+            val tickRead = renderTick
             when (visualizerStyle) {
                 VisualizerStyle.BARS -> {
-                    val bars = snapshot.bars
-                    val count = bars.size
+                    val count = dispBars.size
                     val gap = 6.dp.toPx()
                     val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
                     val midY = size.height * 0.5f
@@ -164,7 +232,7 @@ fun InteractiveAudioVisualizer(
                     val radius = CornerRadius(barW * 0.5f, barW * 0.5f)
                     val colorCount = snapshot.activeColorCount
                     for (idx in 0 until count) {
-                        val energy = bars[idx]
+                        val energy = dispBars[idx]
                         val h = (energy * size.height * 0.88f).coerceAtLeast(minH)
                         val x = idx * (barW + gap)
                         val barColor = if (soundMode == SoundEngineMode.MINECRAFT && colorCount > 0) {
@@ -181,8 +249,7 @@ fun InteractiveAudioVisualizer(
                     }
                 }
                 VisualizerStyle.WAVEFORM -> {
-                    val pts = snapshot.waveform
-                    val n = pts.size
+                    val n = dispWave.size
                     if (n >= 2) {
                         wavePath.reset()
                         echoPath.reset()
@@ -190,12 +257,12 @@ fun InteractiveAudioVisualizer(
                         val amp1 = size.height * 0.44f
                         val amp2 = size.height * 0.25f
                         val stepX = size.width / (n - 1)
-                        wavePath.moveTo(0f, midY + pts[0] * amp1)
-                        echoPath.moveTo(0f, midY - pts[0] * amp2)
+                        wavePath.moveTo(0f, midY + dispWave[0] * amp1)
+                        echoPath.moveTo(0f, midY - dispWave[0] * amp2)
                         for (idx in 1 until n) {
                             val x = idx * stepX
-                            wavePath.lineTo(x, midY + pts[idx] * amp1)
-                            echoPath.lineTo(x, midY - pts[idx] * amp2)
+                            wavePath.lineTo(x, midY + dispWave[idx] * amp1)
+                            echoPath.lineTo(x, midY - dispWave[idx] * amp2)
                         }
                         drawPath(
                             path = wavePath,
@@ -219,14 +286,18 @@ fun InteractiveAudioVisualizer(
                     val colorCount = snapshot.activeColorCount
                     val offColor = Color.White.copy(alpha = if (style.isDark) 0.06f else 0.22f)
                     for (c in 0 until cols) {
-                        val energy = snapshot.bars[c * 3]
-                        val activeRows = (energy * rows).toInt().coerceIn(0, rows)
+                        val energy = dispBlocks[c]
+                        val scaled = (energy * rows).coerceIn(0f, rows.toFloat())
                         val colorHint = if (colorCount > 0) Color(snapshot.activeColors[c % colorCount]) else accent
                         for (r in 0 until rows) {
                             val fromBottom = rows - 1 - r
-                            val lit = fromBottom < activeRows || (fromBottom == 0 && isPlaying)
+                            val fillFrac = (scaled - fromBottom).coerceIn(0f, 1f)
+                            val activeAlpha = if (fromBottom == 0 && isPlaying) maxOf(fillFrac, 0.55f) else fillFrac
+                            val drawColor = if (activeAlpha > 0.08f) {
+                                colorHint.copy(alpha = (0.28f + activeAlpha * 0.68f).coerceIn(0f, 1f))
+                            } else offColor
                             drawRoundRect(
-                                color = if (lit) colorHint.copy(alpha = 0.45f + (fromBottom + 1) * 0.14f) else offColor,
+                                color = drawColor,
                                 topLeft = Offset(c * (cellW + gap), r * (cellH + gap)),
                                 size = Size(cellW, cellH),
                                 cornerRadius = radius
@@ -238,13 +309,14 @@ fun InteractiveAudioVisualizer(
                     val cx = size.width * 0.5f
                     val cy = size.height * 0.5f
                     val minDim = if (size.width < size.height) size.width else size.height
-                    val pulseScale = if (isPlaying) 0.96f + snapshot.peakEnergy * 0.22f else 0.90f
+                    val pulseVal = dispPulse[0]
+                    val pulseScale = if (isPlaying) 0.94f + pulseVal * 0.26f else 0.90f
                     val baseR = minDim * 0.26f * pulseScale
                     val inner = baseR + 6.dp.toPx()
                     val maxRay = minDim * 0.22f
                     val strokeW = 3.dp.toPx()
                     drawCircle(
-                        color = accent.copy(alpha = 0.16f),
+                        color = accent.copy(alpha = (0.14f + pulseVal * 0.14f).coerceIn(0f, 0.34f)),
                         radius = baseR * 1.42f,
                         center = Offset(cx, cy)
                     )
@@ -253,11 +325,10 @@ fun InteractiveAudioVisualizer(
                         radius = baseR,
                         center = Offset(cx, cy)
                     )
-                    val bars = snapshot.bars
                     for (idx in 0 until 24) {
                         val cosA = UNIT_COS_24[idx]
                         val sinA = UNIT_SIN_24[idx]
-                        val outer = inner + bars[idx] * maxRay
+                        val outer = inner + dispBars[idx] * maxRay
                         drawLine(
                             color = if ((idx and 1) == 0) accent else secondary,
                             start = Offset(cx + cosA * inner, cy + sinA * inner),

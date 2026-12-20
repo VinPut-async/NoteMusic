@@ -40,9 +40,12 @@ data class ActiveNoteBlockVisual(
 data class VisualizerSnapshot(
     val bars: FloatArray = FloatArray(24) { 0.06f },
     val waveform: FloatArray = FloatArray(48) { 0f },
+    val blocks: FloatArray = FloatArray(8) { 0.06f },
     val activeColors: LongArray = LongArray(8) { 0xFF10B981L },
     val activeColorCount: Int = 0,
     val peakEnergy: Float = 0f,
+    val pulse: Float = 0f,
+    val fromRust: Boolean = false,
     val frameId: Long = 0L
 )
 
@@ -478,7 +481,14 @@ class NoteCraftPlayerEngine(
             val rustScratchBuf = if (useRust) ShortArray(chunkFrames * 2) else ShortArray(0)
             val barEnergy = FloatArray(24)
             val smoothBars = FloatArray(24) { 0.06f }
+            val smoothBlocks = FloatArray(8) { 0.06f }
             val wavePreview = FloatArray(48)
+            val smoothWave = FloatArray(48)
+            val rustBarsOut = FloatArray(24)
+            val rustWaveOut = FloatArray(48)
+            val rustBlocksOut = FloatArray(8)
+            val rustMetaOut = FloatArray(2)
+            var smoothPulse = 0f
             val waveStep = (chunkFrames / 48).coerceAtLeast(1)
             val recentColors = LongArray(8) { 0xFF10B981L }
             var colorWriteIdx = 0
@@ -651,15 +661,8 @@ class NoteCraftPlayerEngine(
                             samplesUntilNextTick -= step.toDouble()
                             subRendered += step
                         }
-                        if (captureVis) {
-                            for (w in 0 until 48) {
-                                val fi = (w * waveStep).coerceAtMost(chunkFrames - 1) shl 1
-                                val mono = ((pcmOut[fi].toInt() + pcmOut[fi + 1].toInt()) * 0.5f) / 32767f
-                                wavePreview[w] = mono
-                                val am = abs(mono)
-                                if (am > chunkPeak) chunkPeak = am
-                            }
-                        }
+                        // Rust computes wave, bars, blocks, and pulse smoothing natively inside DSP loop
+                        // so we skip duplicate Kotlin PCM waveform scanning on the audio thread!
                     } else {
                         for (frame in 0 until chunkFrames) {
                             // Use while loop so high BPM never drifts or lags behind!
@@ -771,25 +774,61 @@ class NoteCraftPlayerEngine(
                                 )
                             }
                         }
-                        if (captureVis && now - lastVisPush >= 48L) {
+                        if (captureVis && now - lastVisPush >= 66L) {
                             lastVisPush = now
-                            val shimmerPhase = (now % 100_000L) * 0.003f
-                            for (b in 0 until 24) {
-                                val shimmer = chunkPeak * (0.42f + 0.58f * abs(AudioSynthesizer.fastSin(shimmerPhase + b * 0.07f)))
-                                val target = if (barEnergy[b] > shimmer) barEnergy[b] else shimmer
-                                smoothBars[b] = (smoothBars[b] * 0.52f + target * 0.48f).coerceIn(0.05f, 1f)
-                            }
-                            // Reset accumulated peak energies ONLY after emitting the frame so no note pulse is lost
-                            barEnergy.fill(0f)
                             frameCounter++
-                            _visualizer.value = VisualizerSnapshot(
-                                bars = smoothBars.copyOf(),
-                                waveform = wavePreview.copyOf(),
-                                activeColors = recentColors.copyOf(),
-                                activeColorCount = colorCount,
-                                peakEnergy = chunkPeak.coerceIn(0f, 1f),
-                                frameId = frameCounter
-                            )
+                            if (useRust && NativeRustDsp.readVisualizerFrame(
+                                    rustHandle,
+                                    rustBarsOut,
+                                    rustWaveOut,
+                                    rustBlocksOut,
+                                    rustMetaOut
+                                )
+                            ) {
+                                _visualizer.value = VisualizerSnapshot(
+                                    bars = rustBarsOut.copyOf(),
+                                    waveform = rustWaveOut.copyOf(),
+                                    blocks = rustBlocksOut.copyOf(),
+                                    activeColors = recentColors.copyOf(),
+                                    activeColorCount = colorCount,
+                                    peakEnergy = rustMetaOut[1].coerceIn(0f, 1f),
+                                    pulse = rustMetaOut[0].coerceIn(0f, 1f),
+                                    fromRust = true,
+                                    frameId = frameCounter
+                                )
+                            } else {
+                                // Mirrored Kotlin asymmetric attack/release smoother (smooth & click-free)
+                                val shimmerPhase = (now % 100_000L) * 0.0028f
+                                for (b in 0 until 24) {
+                                    val shimmer = chunkPeak * (0.40f + 0.60f * abs(AudioSynthesizer.fastSin(shimmerPhase + b * 0.14f)))
+                                    val target = if (barEnergy[b] > shimmer) barEnergy[b] else shimmer
+                                    val coeff = if (target > smoothBars[b]) 0.42f else 0.14f
+                                    smoothBars[b] = (smoothBars[b] + (target - smoothBars[b]) * coeff).coerceIn(0.05f, 1f)
+                                }
+                                for (c in 0 until 8) {
+                                    val avg = (smoothBars[c * 3] + smoothBars[c * 3 + 1] + smoothBars[c * 3 + 2]) / 3f
+                                    val coeff = if (avg > smoothBlocks[c]) 0.45f else 0.15f
+                                    smoothBlocks[c] = (smoothBlocks[c] + (avg - smoothBlocks[c]) * coeff).coerceIn(0.05f, 1f)
+                                }
+                                for (w in 0 until 48) {
+                                    smoothWave[w] = smoothWave[w] * 0.50f + wavePreview[w] * 0.50f
+                                }
+                                val pulseTarget = chunkPeak.coerceIn(0f, 1f)
+                                val pulseCoeff = if (pulseTarget > smoothPulse) 0.44f else 0.12f
+                                smoothPulse = (smoothPulse + (pulseTarget - smoothPulse) * pulseCoeff).coerceIn(0f, 1f)
+                                barEnergy.fill(0f)
+                                _visualizer.value = VisualizerSnapshot(
+                                    bars = smoothBars.copyOf(),
+                                    waveform = smoothWave.copyOf(),
+                                    blocks = smoothBlocks.copyOf(),
+                                    activeColors = recentColors.copyOf(),
+                                    activeColorCount = colorCount,
+                                    peakEnergy = chunkPeak.coerceIn(0f, 1f),
+                                    pulse = smoothPulse,
+                                    fromRust = false,
+                                    frameId = frameCounter
+                                )
+                            }
                         }
                     }
                 }
@@ -829,12 +868,19 @@ class NoteCraftPlayerEngine(
                         val wave = FloatArray(48) { idx ->
                             (sin(tick * 0.3 + idx * 0.45) * 0.48 * sin(idx / 47.0 * Math.PI)).toFloat()
                         }
+                        val blocks = FloatArray(8) { c ->
+                            (bars[c * 3] + bars[c * 3 + 1] + bars[c * 3 + 2]) / 3f
+                        }
+                        val peak = bars.average().toFloat()
                         _visualizer.value = VisualizerSnapshot(
                             bars = bars,
                             waveform = wave,
+                            blocks = blocks,
                             activeColors = LongArray(8) { NbsInstrument.fromId(it % 16).colorHex },
                             activeColorCount = 8,
-                            peakEnergy = bars.average().toFloat(),
+                            peakEnergy = peak,
+                            pulse = peak.coerceIn(0f, 1f),
+                            fromRust = false,
                             frameId = tick.toLong()
                         )
                     }

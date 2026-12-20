@@ -3,7 +3,7 @@
 mod dsp;
 
 use dsp::DspEngine;
-use jni::objects::{JClass, JShortArray};
+use jni::objects::{JClass, JFloatArray, JShortArray};
 use jni::sys::{jboolean, jfloat, jint, jlong, JNI_TRUE};
 use jni::JNIEnv;
 
@@ -117,4 +117,32 @@ pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeRenderChunk(
     };
 
     alive
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeGetVisualizerFrame(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    out_bars: JFloatArray,
+    out_wave: JFloatArray,
+    out_blocks: JFloatArray,
+    out_meta: JFloatArray,
+) -> jint {
+    if handle == 0 {
+        return 0;
+    }
+    let mut bars = [0.0f32; 24];
+    let mut wave = [0.0f32; 48];
+    let mut blocks = [0.0f32; 8];
+    let mut meta = [0.0f32; 2];
+
+    let engine = unsafe { &mut *(handle as *mut DspEngine) };
+    engine.read_visualizer_frame(&mut bars, &mut wave, &mut blocks, &mut meta);
+
+    let _ = env.set_float_array_region(&out_bars, 0, &bars);
+    let _ = env.set_float_array_region(&out_wave, 0, &wave);
+    let _ = env.set_float_array_region(&out_blocks, 0, &blocks);
+    let _ = env.set_float_array_region(&out_meta, 0, &meta);
+    1
 }

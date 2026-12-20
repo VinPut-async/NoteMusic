@@ -603,6 +603,107 @@ impl VoiceSlot {
     }
 }
 
+/// Zero-allocation native smoother for Bars, Wave, Blocks, and Pulse visualizers.
+/// Runs inside Rust so UI polling never stalls or distorts the real-time audio thread.
+pub struct VisualizerState {
+    bar_energy: [f32; 24],
+    smooth_bars: [f32; 24],
+    smooth_blocks: [f32; 8],
+    smooth_wave: [f32; 48],
+    smooth_pulse: f32,
+    peak_energy: f32,
+    shimmer_phase: f32,
+}
+
+impl VisualizerState {
+    pub fn new() -> Self {
+        Self {
+            bar_energy: [0.0; 24],
+            smooth_bars: [0.06; 24],
+            smooth_blocks: [0.06; 8],
+            smooth_wave: [0.0; 48],
+            smooth_pulse: 0.0,
+            peak_energy: 0.0,
+            shimmer_phase: 0.0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.bar_energy = [0.0; 24];
+        self.smooth_bars = [0.06; 24];
+        self.smooth_blocks = [0.06; 8];
+        self.smooth_wave = [0.0; 48];
+        self.smooth_pulse = 0.0;
+        self.peak_energy = 0.0;
+    }
+
+    #[inline(always)]
+    pub fn inject_note(&mut self, key: i32, velocity_norm: f32) {
+        let clamped_key = key.clamp(15, 75);
+        let band_idx = (((clamped_key - 15) * 23) / 60).clamp(0, 23) as usize;
+        let e = self.bar_energy[band_idx] + 0.56 * velocity_norm;
+        self.bar_energy[band_idx] = if e > 1.0 { 1.0 } else { e };
+    }
+
+    /// Smooths bars, blocks, and pulse with asymmetric attack/release curves.
+    pub fn step_and_snapshot(
+        &mut self,
+        table: &SinTable,
+        out_bars: &mut [f32],
+        out_wave: &mut [f32],
+        out_blocks: &mut [f32],
+        out_meta: &mut [f32],
+    ) {
+        self.shimmer_phase += 0.022;
+        if self.shimmer_phase >= 1.0 {
+            self.shimmer_phase -= 1.0;
+        }
+        let peak = self.peak_energy;
+        let mut bar_sum = 0.0f32;
+
+        for b in 0..24 {
+            let shimmer = peak * (0.36 + 0.64 * table.lookup(self.shimmer_phase + b as f32 * 0.031).abs());
+            let target = self.bar_energy[b].max(shimmer).clamp(0.05, 1.0);
+            let cur = self.smooth_bars[b];
+            // Fast silky attack, gentle exponential falloff (zero brutal jumping!)
+            let coeff = if target > cur { 0.42 } else { 0.14 };
+            let next = (cur + (target - cur) * coeff).clamp(0.05, 1.0);
+            self.smooth_bars[b] = next;
+            self.bar_energy[b] *= 0.45;
+            bar_sum += next;
+            if b < out_bars.len() {
+                out_bars[b] = next;
+            }
+        }
+
+        // Smooth 8 block columns derived from 3 adjacent frequency bars each
+        for c in 0..8 {
+            let i = c * 3;
+            let blk_target = (self.smooth_bars[i] + self.smooth_bars[i + 1] + self.smooth_bars[i + 2]) * (1.0 / 3.0);
+            let cur = self.smooth_blocks[c];
+            let coeff = if blk_target > cur { 0.45 } else { 0.16 };
+            let next = (cur + (blk_target - cur) * coeff).clamp(0.05, 1.0);
+            self.smooth_blocks[c] = next;
+            if c < out_blocks.len() {
+                out_blocks[c] = next;
+            }
+        }
+
+        // Silky radial pulse envelope
+        let pulse_target = (peak * 0.72 + (bar_sum / 24.0) * 0.52).clamp(0.0, 1.0);
+        let p_coeff = if pulse_target > self.smooth_pulse { 0.48 } else { 0.13 };
+        self.smooth_pulse = (self.smooth_pulse + (pulse_target - self.smooth_pulse) * p_coeff).clamp(0.0, 1.0);
+        self.peak_energy *= 0.72;
+
+        let wave_len = out_wave.len().min(48);
+        out_wave[..wave_len].copy_from_slice(&self.smooth_wave[..wave_len]);
+        if out_meta.len() >= 2 {
+            out_meta[0] = self.smooth_pulse;
+            out_meta[1] = peak.clamp(0.0, 1.0);
+        }
+    }
+}
+
 pub struct DspEngine {
     sample_rate: f32,
     inv_sr: f32,
@@ -610,6 +711,7 @@ pub struct DspEngine {
     voices: Vec<VoiceSlot>,
     highest_active: usize,
     eq: FiveBandEq,
+    vis: VisualizerState,
 }
 
 impl DspEngine {
@@ -623,6 +725,7 @@ impl DspEngine {
             voices: (0..voice_count).map(|_| VoiceSlot::new()).collect(),
             highest_active: 0,
             eq: FiveBandEq::new(sr as f64),
+            vis: VisualizerState::new(),
         }
     }
 
@@ -632,6 +735,7 @@ impl DspEngine {
         }
         self.highest_active = 0;
         self.eq.reset();
+        self.vis.reset();
     }
 
     pub fn update_eq(&mut self, gains_db: [f32; 5]) {
@@ -679,6 +783,8 @@ impl DspEngine {
                 synth_mode,
                 seed,
             );
+            let vel_norm = (pan_l + pan_r).clamp(0.0, 1.5) * 0.66;
+            self.vis.inject_note(key, vel_norm);
         }
     }
 
@@ -692,6 +798,8 @@ impl DspEngine {
         let max_frames = (out_buf.len() / 2).min(frames);
         let gain_scale = 1.02 * duck_gain;
         let mut alive = 0i32;
+        let mut chunk_peak = 0.0f32;
+        let wave_step = (max_frames / 48).max(1);
 
         for frame in 0..max_frames {
             let mut sum_l = 0.0f32;
@@ -723,10 +831,36 @@ impl DspEngine {
                 out_r = soft_limit(self.eq.process_right(out_r));
             }
 
+            let mono = (out_l + out_r) * 0.5;
+            let am = mono.abs();
+            if am > chunk_peak {
+                chunk_peak = am;
+            }
+            if frame % wave_step == 0 {
+                let w_idx = frame / wave_step;
+                if w_idx < 48 {
+                    let prev = self.vis.smooth_wave[w_idx];
+                    self.vis.smooth_wave[w_idx] = prev * 0.55 + mono * 0.45;
+                }
+            }
+
             let idx = frame * 2;
             out_buf[idx] = (out_l * 32767.0).clamp(-32768.0, 32767.0) as i16;
             out_buf[idx + 1] = (out_r * 32767.0).clamp(-32768.0, 32767.0) as i16;
         }
+        if chunk_peak > self.vis.peak_energy {
+            self.vis.peak_energy = chunk_peak;
+        }
         alive
+    }
+
+    pub fn read_visualizer_frame(
+        &mut self,
+        out_bars: &mut [f32],
+        out_wave: &mut [f32],
+        out_blocks: &mut [f32],
+        out_meta: &mut [f32],
+    ) {
+        self.vis.step_and_snapshot(&self.sin_table, out_bars, out_wave, out_blocks, out_meta);
     }
 }

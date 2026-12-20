@@ -31,4 +31,9 @@
     <string name="cd_favorite_album">Toggle liked album</string>
     <string name="cd_remove_queue">Remove from queue</string>
     <string name="cd_world_account">Note Block World account</string>
+    <string name="cd_cloud_online">Online status</string>
+    <string name="cd_cloud_offline">Offline status</string>
+    <string name="cd_discord_share">Share now playing to Discord</string>
+    <string name="cd_import_font">Import custom TTF font</string>
+    <string name="cd_clear_font">Remove custom font</string>
 </resources>
