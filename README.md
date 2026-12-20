@@ -43,6 +43,19 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 <img width="200" height="400" alt="Screenshot_2026-12-19-18-34-32-248_com aistudio notecraft nbsxqp" src="https://github.com/user-attachments/assets/112c26f7-472a-42ea-a277-3df1fa0a4ee1" />
 </p>
 
+# Theme I use for NoteCraft
+
+|Theme|
+|-:|
+|Material Design 3 simple (default)|
+|Material Design 3 Expressive|
+|Frost Glass (Work on Developer)|
+
+>Theme included Dark and Light
+
+>[!WARNING]
+>Sometime my app use temporary key signature, so it will error when installed on android, I'm really sorry about that. maybe I will planning file backup!. just waiting for my release app!
+
 >[!NOTE]
 >This app have a bug stay on for update!
 
