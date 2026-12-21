@@ -1,0 +1,486 @@
+package com.example.data
+
+import android.content.Context
+import android.net.Uri
+import com.example.BuildConfig
+import com.example.audio.NativeRustDsp
+import com.example.audio.SoundEngineMode
+import com.example.audio.VisualizerStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+
+data class BackupImportSummary(
+    val restoredTracks: Int,
+    val restoredAlbums: Int,
+    val restoredHistory: Int,
+    val restoredAudioFiles: Int,
+    val verifiedByRust: Boolean
+)
+
+/**
+ * Custom `.ncb` (NoteCraft Backup) exporter & importer.
+ *
+ * Binary envelope (`NCB1`, verified identically by Rust `backup_codec.rs` and Kotlin fallback):
+ *   [0..4]   magic "NCB1"
+ *   [4..6]   format version (u16 LE = 1)
+ *   [6..8]   flags (u16 LE, bit 0 = includes audio files)
+ *   [8..12]  IEEE 802.3 CRC-32 of ZIP payload (u32 LE)
+ *   [12..16] ZIP payload byte length (u32 LE)
+ *   [16..]   ZIP payload (`manifest.json`, `settings.json`, `library.json`, optional `files/` entries)
+ */
+class NoteCraftBackupManager(
+    private val context: Context,
+    private val db: NoteCraftDatabase,
+    private val settingsRepo: SettingsRepository
+) {
+    companion object {
+        const val NCB_EXTENSION = "ncb"
+        private const val NCB_MAGIC = "NCB1"
+        private const val NCB_VERSION: Short = 1
+        private const val NCB_HEADER_LEN = 16
+        private const val MAX_BACKUP_BYTES = 128 * 1024 * 1024 // 128 MB safety cap
+
+        fun suggestedFileName(): String {
+            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+            return "notecraft-backup-$stamp.$NCB_EXTENSION"
+        }
+    }
+
+    suspend fun exportToUri(
+        uri: Uri,
+        settings: UserSettings,
+        includeAudioFiles: Boolean
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val tracks = db.trackDao().getAllOnce()
+            val albums = db.albumDao().getAllOnce()
+            val refs = db.trackAlbumDao().getAllOnce()
+            val history = db.historyDao().getAllOnce()
+
+            val zipBytes = ByteArrayOutputStream().use { baos ->
+                ZipOutputStream(baos).use { zip ->
+                    val manifest = JSONObject().apply {
+                        put("format", "NCB1")
+                        put("version", 1)
+                        put("appVersion", BuildConfig.VERSION_NAME)
+                        put("versionCode", BuildConfig.VERSION_CODE)
+                        put("createdAt", System.currentTimeMillis())
+                        put("trackCount", tracks.size)
+                        put("albumCount", albums.size)
+                        put("historyCount", history.size)
+                        put("includesAudio", includeAudioFiles)
+                    }
+                    putJsonEntry(zip, "manifest.json", manifest.toString(2))
+                    putJsonEntry(zip, "settings.json", encodeSettings(settings).toString(2))
+                    putJsonEntry(zip, "library.json", encodeLibrary(tracks, albums, refs, history).toString(2))
+
+                    if (includeAudioFiles) {
+                        val addedNames = mutableSetOf<String>()
+                        val libraryDir = File(context.filesDir, "library")
+                        tracks.forEach { track ->
+                            val file = File(track.filePath)
+                            val safeEntryName = file.name
+                            if (file.exists() && file.isFile &&
+                                file.canonicalPath.startsWith(libraryDir.canonicalPath) &&
+                                addedNames.add(safeEntryName) &&
+                                file.length() <= 32L * 1024L * 1024L
+                            ) {
+                                zip.putNextEntry(ZipEntry("files/$safeEntryName"))
+                                file.inputStream().use { it.copyTo(zip, bufferSize = 32 * 1024) }
+                                zip.closeEntry()
+                            }
+                        }
+                    }
+                }
+                baos.toByteArray()
+            }
+
+            // Frame with native Rust NCB1 envelope + CRC-32 when bundled; otherwise Kotlin CRC32
+            val envelopeBytes = NativeRustDsp.wrapNcbEnvelope(zipBytes, includeAudioFiles)
+                ?: wrapKotlinEnvelope(zipBytes, includeAudioFiles)
+
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(envelopeBytes)
+                out.flush()
+            } ?: error("Cannot open destination file for writing.")
+
+            val mb = envelopeBytes.size / (1024f * 1024f)
+            val sizeLabel = if (mb >= 1f) String.format(Locale.US, "%.1f MB", mb) else "${envelopeBytes.size / 1024} KB"
+            "Backed up ${tracks.size} tracks & ${albums.size} albums ($sizeLabel)"
+        }
+    }
+
+    suspend fun importFromUri(uri: Uri): Result<BackupImportSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > MAX_BACKUP_BYTES) error("Backup file exceeds 128 MB safety limit.")
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: error("Unable to read selected .ncb backup file.")
+
+            val rustCheck = NativeRustDsp.verifyNcbEnvelope(rawBytes)
+            val verifiedByRust: Boolean
+            val payloadOffset: Int
+            if (rustCheck != null) {
+                if (rustCheck < 0) {
+                    error(describeEnvelopeError(rustCheck))
+                }
+                verifiedByRust = true
+                payloadOffset = rustCheck and 0x3FFF_FFFF
+            } else {
+                verifiedByRust = false
+                payloadOffset = verifyKotlinEnvelope(rawBytes)
+            }
+
+            val zipSlice = rawBytes.copyOfRange(payloadOffset, rawBytes.size)
+            val libraryDir = File(context.filesDir, "library").apply { mkdirs() }
+            var settingsJson: String? = null
+            var libraryJson: String? = null
+            var restoredAudioFiles = 0
+
+            ZipInputStream(ByteArrayInputStream(zipSlice)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    val name = entry.name
+                    when {
+                        name == "settings.json" -> settingsJson = zis.readBytes().toString(Charsets.UTF_8)
+                        name == "library.json" -> libraryJson = zis.readBytes().toString(Charsets.UTF_8)
+                        name.startsWith("files/") && !entry.isDirectory -> {
+                            val fileName = name.removePrefix("files/").substringAfterLast('/').substringAfterLast('\\')
+                            if (fileName.isNotBlank() && !fileName.contains("..")) {
+                                val dest = File(libraryDir, fileName)
+                                if (dest.canonicalPath.startsWith(libraryDir.canonicalPath)) {
+                                    dest.outputStream().use { out -> zis.copyTo(out, bufferSize = 32 * 1024) }
+                                    restoredAudioFiles++
+                                }
+                            }
+                        }
+                    }
+                    zis.closeEntry()
+                }
+            }
+
+            settingsJson?.let { restoreSettings(JSONObject(it)) }
+
+            var restoredTracks = 0
+            var restoredAlbums = 0
+            var restoredHistory = 0
+
+            libraryJson?.let { rawLib ->
+                val obj = JSONObject(rawLib)
+                val albumArr = obj.optJSONArray("albums") ?: JSONArray()
+                for (i in 0 until albumArr.length()) {
+                    val a = albumArr.getJSONObject(i)
+                    val name = a.optString("name").trim()
+                    if (name.isNotEmpty()) {
+                        db.albumDao().insert(
+                            AlbumEntity(
+                                name = name,
+                                description = a.optString("description"),
+                                accentHex = a.optLong("accentHex", 0xFF10B981),
+                                isFavorite = a.optBoolean("isFavorite", false),
+                                createdAt = a.optLong("createdAt", System.currentTimeMillis())
+                            )
+                        )
+                        restoredAlbums++
+                    }
+                }
+
+                val oldToNewTrackId = mutableMapOf<Long, Long>()
+                val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
+                for (i in 0 until tracksArr.length()) {
+                    val t = tracksArr.getJSONObject(i)
+                    val oldId = t.optLong("id", 0L)
+                    val storedName = t.optString("fileName")
+                    val origPath = t.optString("filePath")
+                    val bundledFile = if (storedName.isNotBlank()) File(libraryDir, storedName) else null
+                    val resolvedPath = when {
+                        bundledFile != null && bundledFile.exists() -> bundledFile.absolutePath
+                        origPath.isNotBlank() && File(origPath).exists() -> origPath
+                        else -> bundledFile?.absolutePath ?: origPath
+                    }
+                    val existing = if (resolvedPath.isNotBlank()) db.trackDao().getByPath(resolvedPath) else null
+                    if (existing != null) {
+                        oldToNewTrackId[oldId] = existing.id
+                    } else {
+                        val newId = db.trackDao().insert(
+                            TrackEntity(
+                                id = 0L,
+                                title = t.optString("title", "Untitled"),
+                                author = t.optString("author", "Unknown"),
+                                originalAuthor = t.optString("originalAuthor"),
+                                description = t.optString("description"),
+                                album = t.optString("album", "Uncategorized"),
+                                filePath = resolvedPath,
+                                fileName = storedName,
+                                format = t.optString("format", "NBS"),
+                                nbsVersion = t.optInt("nbsVersion", 5),
+                                durationMs = t.optLong("durationMs", 0L),
+                                bpm = t.optDouble("bpm", 150.0).toFloat(),
+                                layerCount = t.optInt("layerCount", 1),
+                                noteCount = t.optInt("noteCount", 0),
+                                isFavorite = t.optBoolean("isFavorite", false),
+                                usedFallbackRepair = t.optBoolean("usedFallbackRepair", false),
+                                repairSummary = t.optString("repairSummary"),
+                                playCount = t.optInt("playCount", 0),
+                                lastPlayedAt = t.optLong("lastPlayedAt", 0L),
+                                addedAt = t.optLong("addedAt", System.currentTimeMillis()),
+                                sourceUrl = t.optString("sourceUrl")
+                            )
+                        )
+                        oldToNewTrackId[oldId] = newId
+                        restoredTracks++
+                    }
+                }
+
+                val refsArr = obj.optJSONArray("trackAlbums") ?: JSONArray()
+                val newRefs = mutableListOf<TrackAlbumCrossRef>()
+                for (i in 0 until refsArr.length()) {
+                    val r = refsArr.getJSONObject(i)
+                    val newId = oldToNewTrackId[r.optLong("trackId")] ?: continue
+                    val albumName = r.optString("albumName").trim()
+                    if (albumName.isNotEmpty()) {
+                        db.albumDao().insertIfAbsent(AlbumEntity(albumName))
+                        newRefs.add(TrackAlbumCrossRef(newId, albumName))
+                    }
+                }
+                if (newRefs.isNotEmpty()) db.trackAlbumDao().insertAll(newRefs)
+
+                val historyArr = obj.optJSONArray("history") ?: JSONArray()
+                for (i in 0 until historyArr.length()) {
+                    val h = historyArr.getJSONObject(i)
+                    val mappedId = oldToNewTrackId[h.optLong("trackId")] ?: h.optLong("trackId")
+                    db.historyDao().insert(
+                        PlayHistoryEntity(
+                            trackId = mappedId,
+                            trackTitle = h.optString("trackTitle"),
+                            trackAuthor = h.optString("trackAuthor"),
+                            format = h.optString("format", "NBS"),
+                            engineMode = h.optString("engineMode", "Note Block"),
+                            playedAt = h.optLong("playedAt", System.currentTimeMillis())
+                        )
+                    )
+                    restoredHistory++
+                }
+            }
+
+            BackupImportSummary(
+                restoredTracks = restoredTracks,
+                restoredAlbums = restoredAlbums,
+                restoredHistory = restoredHistory,
+                restoredAudioFiles = restoredAudioFiles,
+                verifiedByRust = verifiedByRust
+            )
+        }
+    }
+
+    private fun wrapKotlinEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray {
+        val crc = CRC32().apply { update(payload) }.value.toInt()
+        val buf = ByteBuffer.allocate(NCB_HEADER_LEN + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(NCB_MAGIC.toByteArray(Charsets.US_ASCII))
+        buf.putShort(NCB_VERSION)
+        buf.putShort(if (includesAudio) 1 else 0)
+        buf.putInt(crc)
+        buf.putInt(payload.size)
+        buf.put(payload)
+        return buf.array()
+    }
+
+    private fun verifyKotlinEnvelope(bytes: ByteArray): Int {
+        if (bytes.size < NCB_HEADER_LEN) error(describeEnvelopeError(-1))
+        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val magicBytes = ByteArray(4)
+        buf.get(magicBytes)
+        if (String(magicBytes, Charsets.US_ASCII) != NCB_MAGIC) error(describeEnvelopeError(-2))
+        val version = buf.short
+        if (version != NCB_VERSION) error(describeEnvelopeError(-3))
+        buf.short // flags
+        val expectedCrc = buf.int.toLong() and 0xFFFFFFFFL
+        val expectedLen = buf.int.toLong() and 0xFFFFFFFFL
+        if (bytes.size.toLong() != NCB_HEADER_LEN + expectedLen) error(describeEnvelopeError(-4))
+        val actualCrc = CRC32().apply { update(bytes, NCB_HEADER_LEN, bytes.size - NCB_HEADER_LEN) }.value
+        if (actualCrc != expectedCrc) error(describeEnvelopeError(-5))
+        return NCB_HEADER_LEN
+    }
+
+    private fun describeEnvelopeError(code: Int): String = when (code) {
+        -1 -> "Backup file is too small or empty."
+        -2 -> "Invalid file format: missing NCB1 backup signature."
+        -3 -> "Unsupported .ncb backup version."
+        -4 -> "Backup file appears truncated or corrupted."
+        -5 -> "Checksum mismatch: backup file is damaged."
+        else -> "Invalid .ncb backup file."
+    }
+
+    private fun putJsonEntry(zip: ZipOutputStream, name: String, content: String) {
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(content.toByteArray(Charsets.UTF_8))
+        zip.closeEntry()
+    }
+
+    private fun encodeSettings(s: UserSettings): JSONObject = JSONObject().apply {
+        put("themeStyle", s.themeStyle.name)
+        put("themeMode", s.themeMode.name)
+        put("motionStyle", s.motionStyle.name)
+        put("accent", s.accent.name)
+        put("fontChoice", s.fontChoice.name)
+        put("wallpaper", s.wallpaper.name)
+        put("frostBlurDp", s.frostBlurDp.toDouble())
+        put("defaultSoundMode", s.defaultSoundMode.name)
+        put("visualizerStyle", s.visualizerStyle.name)
+        put("visualizerEnabled", s.visualizerEnabled)
+        put("enabledVisualizerStyles", JSONArray(s.enabledVisualizerStyles.map { it.name }))
+        put("eqEnabled", s.eqEnabled)
+        put("eqPresetName", s.eqPresetName)
+        put("eqGainsDb", JSONArray(s.eqGainsDb.map { it.toDouble() }))
+        put("autoFallbackRepair", s.autoFallbackRepair)
+        put("discordRpcEnabled", s.discordRpcEnabled)
+        put("discordBridgeUrl", s.discordBridgeUrl)
+    }
+
+    private suspend fun restoreSettings(obj: JSONObject) {
+        obj.optString("themeStyle").let { raw ->
+            ThemeStyle.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setThemeStyle(it) }
+        }
+        obj.optString("themeMode").let { raw ->
+            ThemeMode.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setThemeMode(it) }
+        }
+        obj.optString("motionStyle").let { raw ->
+            MotionStyle.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setMotionStyle(it) }
+        }
+        obj.optString("accent").let { raw ->
+            AccentPalette.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setAccent(it) }
+        }
+        obj.optString("fontChoice").let { raw ->
+            AppFontChoice.entries.firstOrNull { it.name == raw && it != AppFontChoice.CUSTOM_TTF }
+                ?.let { settingsRepo.setFont(it) }
+        }
+        obj.optString("wallpaper").let { raw ->
+            BuiltInWallpaper.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setWallpaper(it) }
+        }
+        if (obj.has("frostBlurDp")) {
+            settingsRepo.setFrostBlur(obj.optDouble("frostBlurDp", 18.0).toFloat())
+        }
+        obj.optString("defaultSoundMode").let { raw ->
+            SoundEngineMode.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setDefaultSoundMode(it) }
+        }
+        obj.optString("visualizerStyle").let { raw ->
+            VisualizerStyle.entries.firstOrNull { it.name == raw }?.let { settingsRepo.setVisualizerStyle(it) }
+        }
+        if (obj.has("visualizerEnabled")) {
+            settingsRepo.setVisualizerEnabled(obj.optBoolean("visualizerEnabled", true))
+        }
+        obj.optJSONArray("enabledVisualizerStyles")?.let { arr ->
+            val enabledNames = (0 until arr.length()).map { arr.optString(it) }.toSet()
+            VisualizerStyle.entries.forEach { vs ->
+                settingsRepo.setVisualizerStyleEnabled(vs, vs.name in enabledNames)
+            }
+        }
+        if (obj.has("eqEnabled")) {
+            settingsRepo.setEqEnabled(obj.optBoolean("eqEnabled", true))
+        }
+        obj.optJSONArray("eqGainsDb")?.let { arr ->
+            if (arr.length() == 5) {
+                val gains = List(5) { i -> arr.optDouble(i, 0.0).toFloat() }
+                settingsRepo.setEq(obj.optString("eqPresetName", "Flat"), gains)
+            }
+        }
+        if (obj.has("autoFallbackRepair")) {
+            settingsRepo.setAutoFallbackRepair(obj.optBoolean("autoFallbackRepair", true))
+        }
+        if (obj.has("discordRpcEnabled")) {
+            settingsRepo.setDiscordRpcEnabled(obj.optBoolean("discordRpcEnabled", false))
+        }
+        if (obj.has("discordBridgeUrl")) {
+            settingsRepo.setDiscordBridgeUrl(obj.optString("discordBridgeUrl"))
+        }
+    }
+
+    private fun encodeLibrary(
+        tracks: List<TrackEntity>,
+        albums: List<AlbumEntity>,
+        refs: List<TrackAlbumCrossRef>,
+        history: List<PlayHistoryEntity>
+    ): JSONObject = JSONObject().apply {
+        put("albums", JSONArray().apply {
+            albums.forEach { a ->
+                put(JSONObject().apply {
+                    put("name", a.name)
+                    put("description", a.description)
+                    put("accentHex", a.accentHex)
+                    put("isFavorite", a.isFavorite)
+                    put("createdAt", a.createdAt)
+                })
+            }
+        })
+        put("tracks", JSONArray().apply {
+            tracks.forEach { t ->
+                put(JSONObject().apply {
+                    put("id", t.id)
+                    put("title", t.title)
+                    put("author", t.author)
+                    put("originalAuthor", t.originalAuthor)
+                    put("description", t.description)
+                    put("album", t.album)
+                    put("filePath", t.filePath)
+                    put("fileName", t.fileName)
+                    put("format", t.format)
+                    put("nbsVersion", t.nbsVersion)
+                    put("durationMs", t.durationMs)
+                    put("bpm", t.bpm.toDouble())
+                    put("layerCount", t.layerCount)
+                    put("noteCount", t.noteCount)
+                    put("isFavorite", t.isFavorite)
+                    put("usedFallbackRepair", t.usedFallbackRepair)
+                    put("repairSummary", t.repairSummary)
+                    put("playCount", t.playCount)
+                    put("lastPlayedAt", t.lastPlayedAt)
+                    put("addedAt", t.addedAt)
+                    put("sourceUrl", t.sourceUrl)
+                })
+            }
+        })
+        put("trackAlbums", JSONArray().apply {
+            refs.forEach { r ->
+                put(JSONObject().apply {
+                    put("trackId", r.trackId)
+                    put("albumName", r.albumName)
+                })
+            }
+        })
+        put("history", JSONArray().apply {
+            history.forEach { h ->
+                put(JSONObject().apply {
+                    put("trackId", h.trackId)
+                    put("trackTitle", h.trackTitle)
+                    put("trackAuthor", h.trackAuthor)
+                    put("format", h.format)
+                    put("engineMode", h.engineMode)
+                    put("playedAt", h.playedAt)
+                })
+            }
+        })
+    }
+}

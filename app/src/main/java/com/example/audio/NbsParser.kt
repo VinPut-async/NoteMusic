@@ -24,6 +24,11 @@ object NbsParser {
             return emptyFallback(cleanTitle, "File is too small (${bytes.size} bytes) to be a valid NBS file.")
         }
 
+        // Fast-path: parse binary .nbs natively in Rust when libnotecraft_dsp.so is bundled
+        NativeRustDsp.parseNbsPacket(bytes)?.let { packet ->
+            decodeRustNbsPacket(packet, cleanTitle)?.let { return it }
+        }
+
         val repairLog = mutableListOf<String>()
         var usedFallback = false
 
@@ -379,6 +384,102 @@ object NbsParser {
         val strBytes = ByteArray(len)
         get(strBytes)
         return String(strBytes, Charset.forName("UTF-8")).replace("\u0000", "").trim()
+    }
+
+    private fun decodeRustNbsPacket(packet: ByteArray, fallbackTitle: String): ParsedSequence? {
+        if (packet.size < 32) return null
+        return runCatching {
+            val buf = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
+            if (buf.get().toInt().toChar() != 'N' ||
+                buf.get().toInt().toChar() != 'B' ||
+                buf.get().toInt().toChar() != 'S' ||
+                buf.get().toInt().toChar() != 'R'
+            ) return null
+
+            val nbsVersion = buf.u8()
+            val vanillaIc = buf.u8()
+            val timeSig = buf.u8().coerceIn(2, 8)
+            val flags = buf.u8()
+            val loopEnabled = (flags and 1) != 0
+            val usedFallback = (flags and 2) != 0
+            val maxLoopCount = buf.u8()
+            buf.skipSafe(3)
+
+            val tempoX100 = buf.int.toLong() and 0xFFFFFFFFL
+            val lengthTicks = (buf.int.toLong() and 0xFFFFFFFFL).toInt().coerceAtLeast(0)
+            val layerCount = (buf.int.toLong() and 0xFFFFFFFFL).toInt().coerceAtLeast(1)
+            val loopStartTick = (buf.int.toLong() and 0xFFFFFFFFL).toInt().coerceAtLeast(0)
+            val noteCount = (buf.int.toLong() and 0xFFFFFFFFL).toInt().coerceIn(0, 120_000)
+
+            fun readLenStr(): String {
+                if (buf.remaining() < 4) return ""
+                val len = buf.int
+                if (len <= 0 || len > buf.remaining()) return ""
+                val arr = ByteArray(len)
+                buf.get(arr)
+                return String(arr, Charset.forName("UTF-8"))
+            }
+
+            val title = readLenStr().ifBlank { fallbackTitle }
+            val author = readLenStr().ifBlank { "Unknown Creator" }
+            val origAuthor = readLenStr()
+            val desc = readLenStr()
+            val repairLogRaw = readLenStr()
+
+            val notes = ArrayList<NoteEvent>(noteCount)
+            for (i in 0 until noteCount) {
+                if (buf.remaining() < 12) break
+                val tick = buf.int.coerceAtLeast(0)
+                val layer = buf.short.toInt() and 0xFFFF
+                val inst = buf.u8().coerceIn(0, 19)
+                val key = buf.u8().coerceIn(0, 87)
+                val vel = buf.u8().coerceIn(0, 100)
+                val pan = buf.u8().coerceIn(0, 200)
+                val pitch = buf.short.toInt().coerceIn(-2400, 2400)
+                notes.add(NoteEvent(tick = tick, layer = layer, instrument = inst, key = key, velocity = vel, panning = pan, pitch = pitch))
+            }
+
+            val layerOutCount = if (buf.remaining() >= 4) (buf.int.coerceIn(0, 256)) else 0
+            val layers = ArrayList<NbsLayerInfo>(layerOutCount)
+            for (i in 0 until layerOutCount) {
+                if (buf.remaining() < 5) break
+                val locked = buf.u8() != 0
+                val vol = buf.u8().coerceIn(0, 100)
+                val stereo = buf.u8().coerceIn(0, 200)
+                val nlen = buf.short.toInt() and 0xFFFF
+                val lname = if (nlen in 1..buf.remaining()) {
+                    val nb = ByteArray(nlen)
+                    buf.get(nb)
+                    String(nb, Charset.forName("UTF-8"))
+                } else {
+                    "Layer ${i + 1}"
+                }
+                layers.add(NbsLayerInfo(i, lname, locked, vol, stereo))
+            }
+
+            val logList = if (repairLogRaw.isNotBlank()) repairLogRaw.lines() else emptyList()
+            ParsedSequence(
+                title = title,
+                author = author,
+                originalAuthor = origAuthor,
+                description = desc,
+                sourceFormat = AudioFileFormat.NBS,
+                nbsVersion = nbsVersion,
+                vanillaInstrumentCount = vanillaIc,
+                tempoTps = (tempoX100 / 100f).coerceIn(0.25f, 100f),
+                lengthTicks = lengthTicks,
+                layerCount = layerCount,
+                timeSignature = timeSig,
+                loopEnabled = loopEnabled,
+                maxLoopCount = maxLoopCount,
+                loopStartTick = loopStartTick,
+                notes = notes,
+                layers = layers,
+                customInstruments = emptyList(),
+                usedFallbackRepair = usedFallback,
+                repairLog = logList
+            )
+        }.getOrNull()
     }
 
     private fun ByteBuffer.safeNbsString(

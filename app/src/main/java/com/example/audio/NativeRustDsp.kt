@@ -84,6 +84,33 @@ object NativeRustDsp {
         return nativeGetVisualizerFrame(handle, outBars, outWave, outBlocks, outMeta) == 1
     }
 
+    /** Parses `.nbs` binary bytes inside native Rust, returning packed `NBSR` packet or null. */
+    fun parseNbsPacket(bytes: ByteArray): ByteArray? {
+        if (!isAvailable || bytes.size < 6) return null
+        return runCatching { nativeParseNbs(bytes) }.getOrNull()
+    }
+
+    /** Computes IEEE 802.3 CRC-32 in native Rust (returns -1 if unavailable). */
+    fun crc32(data: ByteArray): Long {
+        if (!isAvailable) return -1L
+        return runCatching { nativeCrc32(data) }.getOrDefault(-1L)
+    }
+
+    /** Wraps ZIP payload bytes into a CRC-protected `NCB1` envelope in native Rust. */
+    fun wrapNcbEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray? {
+        if (!isAvailable) return null
+        return runCatching { nativeWrapNcb(payload, includesAudio) }.getOrNull()
+    }
+
+    /**
+     * Verifies `NCB1` header, length, and CRC-32 in native Rust.
+     * Returns positive header offset (bit 30 set if includesAudio), negative error code, or `null` if Rust unavailable.
+     */
+    fun verifyNcbEnvelope(ncbBytes: ByteArray): Int? {
+        if (!isAvailable) return null
+        return runCatching { nativeVerifyNcb(ncbBytes) }.getOrNull()
+    }
+
     @JvmStatic private external fun nativeCreateEngine(sampleRate: Int, maxVoices: Int): Long
     @JvmStatic private external fun nativeDestroyEngine(handle: Long)
     @JvmStatic private external fun nativeReset(handle: Long)
@@ -112,4 +139,8 @@ object NativeRustDsp {
         outBlocks: FloatArray,
         outMeta: FloatArray
     ): Int
+    @JvmStatic private external fun nativeParseNbs(rawBytes: ByteArray): ByteArray?
+    @JvmStatic private external fun nativeCrc32(data: ByteArray): Long
+    @JvmStatic private external fun nativeWrapNcb(payload: ByteArray, includesAudio: Boolean): ByteArray?
+    @JvmStatic private external fun nativeVerifyNcb(ncbBytes: ByteArray): Int
 }

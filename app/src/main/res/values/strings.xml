@@ -36,4 +36,6 @@
     <string name="cd_discord_share">Share now playing to Discord</string>
     <string name="cd_import_font">Import custom TTF font</string>
     <string name="cd_clear_font">Remove custom font</string>
+    <string name="cd_export_backup">Export NoteCraft .ncb backup</string>
+    <string name="cd_import_backup">Import NoteCraft .ncb backup</string>
 </resources>

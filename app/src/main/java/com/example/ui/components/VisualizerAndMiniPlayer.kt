@@ -134,9 +134,6 @@ fun InteractiveAudioVisualizer(
             )
         )
     }
-    val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
-        Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
-    }
     val waveBrush = remember(accent, secondary) {
         Brush.horizontalGradient(listOf(accent, secondary, accent))
     }
@@ -209,7 +206,8 @@ fun InteractiveAudioVisualizer(
         modifier = modifier
             .clip(RoundedCornerShape(24.dp))
             .background(bgBrush)
-            .border(1.dp, borderBrush, RoundedCornerShape(24.dp))
+            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.45f)
+            .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(24.dp))
             .pointerInput(onCycleStyle, onDoubleTapPlayPause) {
                 detectTapGestures(
                     onTap = { onCycleStyle() },
@@ -348,7 +346,7 @@ fun InteractiveAudioVisualizer(
                 .padding(10.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(style.glassSurfaceStrong)
-                .border(0.6.dp, style.glassBorderTop, RoundedCornerShape(10.dp))
+                .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(10.dp))
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -458,9 +456,6 @@ fun MiniPlayerBar(
     val progress = if (playback.durationMs > 0L) {
         (playback.positionMs.toFloat() / playback.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
-    val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
-        Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
-    }
 
     Column(
         modifier = modifier
@@ -468,7 +463,8 @@ fun MiniPlayerBar(
             .graphicsLayer { translationX = dragOffsetX * 0.45f }
             .clip(RoundedCornerShape(20.dp))
             .background(style.glassSurfaceStrong)
-            .border(1.dp, borderBrush, RoundedCornerShape(20.dp))
+            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.50f)
+            .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(20.dp))
             .pointerInput(onExpand, onTogglePlay) {
                 detectTapGestures(
                     onTap = { onExpand() },

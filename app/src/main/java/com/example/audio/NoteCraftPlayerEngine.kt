@@ -2,6 +2,8 @@ package com.example.audio
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -131,6 +133,68 @@ class NoteCraftPlayerEngine(
     @Volatile private var appForeground = true
 
     private val fiveBandEq = AudioSynthesizer.FiveBandEqualizer()
+    private var lastBtState = false
+    private val audioDeviceCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                handleAudioRouteChanged()
+            }
+
+            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                handleAudioRouteChanged()
+            }
+        }
+    } else null
+
+    init {
+        lastBtState = isBluetoothAudioOutput()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
+            runCatching { audioManager?.registerAudioDeviceCallback(audioDeviceCallback, null) }
+        }
+    }
+
+    private fun isBluetoothAudioOutput(): Boolean {
+        val am = audioManager ?: return false
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { dev ->
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                            (dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                                dev.type == AudioDeviceInfo.TYPE_BLE_BROADCAST))
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isBluetoothA2dpOn || am.isBluetoothScoOn
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun preferredOutputSampleRate(btActive: Boolean): Int {
+        if (!btActive) return AudioSynthesizer.SAMPLE_RATE
+        val raw = runCatching {
+            audioManager?.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
+        }.getOrNull()
+        return if (raw == 48000 || raw == 44100) raw else AudioSynthesizer.SAMPLE_RATE
+    }
+
+    private fun handleAudioRouteChanged() {
+        val btNow = isBluetoothAudioOutput()
+        if (btNow == lastBtState) return
+        lastBtState = btNow
+        applyMediaEqualizer()
+        // Smoothly rebuild AudioTrack with TWS-safe rate & buffer if playing a sequence when earbuds connect
+        if (playingFlag && currentFormat.isSequence) {
+            val seq = currentSequence ?: return
+            stopToken++
+            audioThread?.interrupt()
+            audioThread = null
+            val newToken = ++stopToken
+            startDedicatedAudioThread(seq, newToken)
+        }
+    }
 
     fun setVisualizerVisible(visible: Boolean) {
         visualizerVisible = visible
@@ -386,6 +450,9 @@ class NoteCraftPlayerEngine(
     }
 
     fun stopAndRelease() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
+            runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
+        }
         stopInternal()
     }
 
@@ -419,18 +486,24 @@ class NoteCraftPlayerEngine(
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
             }
 
-            val sr = AudioSynthesizer.SAMPLE_RATE
-            val chunkFrames = 2048 // ~46ms chunks: halves syscall overhead for rock-solid background playback
+            val btActive = isBluetoothAudioOutput()
+            val sr = preferredOutputSampleRate(btActive)
+            // Larger 85ms chunk on Bluetooth TWS eliminates A2DP packet starvation & crackling
+            val chunkFrames = if (btActive) 4096 else 2048
             val minSysBuf = AudioTrack.getMinBufferSize(
                 sr,
                 AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT
-            )
-            // Generous jitter-proof buffer (~371ms): virtually eliminates background crackle/stutter
-            val bufferBytes = max(minSysBuf * 3, chunkFrames * 2 * 2 * 8)
+            ).coerceAtLeast(chunkFrames * 4)
+            // Generous jitter-proof ring buffer (~680ms on TWS, ~371ms on speaker)
+            val bufferBytes = if (btActive) {
+                max(minSysBuf * 4, chunkFrames * 2 * 2 * 8)
+            } else {
+                max(minSysBuf * 3, chunkFrames * 2 * 2 * 8)
+            }
 
             val track = runCatching {
-                AudioTrack.Builder()
+                val builder = AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -446,7 +519,13 @@ class NoteCraftPlayerEngine(
                     )
                     .setBufferSizeInBytes(bufferBytes)
                     .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    builder.setPerformanceMode(
+                        if (btActive) AudioTrack.PERFORMANCE_MODE_POWER_SAVING
+                        else AudioTrack.PERFORMANCE_MODE_NONE
+                    )
+                }
+                builder.build()
             }.getOrNull()
 
             if (track == null) {
@@ -457,9 +536,11 @@ class NoteCraftPlayerEngine(
                 return@Thread
             }
 
-            fiveBandEq.reset()
-            fiveBandEq.updateGains(eqGainsVolatile)
-            fiveBandEq.applyPendingIfDirty()
+            val localEq = AudioSynthesizer.FiveBandEqualizer(sr.toDouble())
+            val dcBlocker = AudioSynthesizer.DcBlocker(sr)
+            localEq.reset()
+            localEq.updateGains(eqGainsVolatile)
+            localEq.applyPendingIfDirty()
 
             // 64-slot zero-allocation voice pool (prefer native Rust DSP when bundled!)
             val maxVoices = 64
@@ -554,7 +635,8 @@ class NoteCraftPlayerEngine(
                         panL = pL,
                         panR = pR,
                         engineMode = mode,
-                        seed = seedCounter
+                        seed = seedCounter,
+                        sampleRate = sr
                     )
                 }
 
@@ -581,7 +663,8 @@ class NoteCraftPlayerEngine(
                         } else {
                             for (i in 0 until maxVoices) voicePool[i].active = false
                             highestActiveSlot = 0
-                            fiveBandEq.reset()
+                            localEq.reset()
+                            dcBlocker.reset()
                         }
                         activeVoicesCount = 0
                         samplesUntilNextTick = 0.0
@@ -589,14 +672,15 @@ class NoteCraftPlayerEngine(
                         seekTargetTick = -1
                     }
 
-                    if (useRust) {
-                        val ver = eqVersionVolatile
-                        if (ver != lastEqVersion) {
-                            lastEqVersion = ver
+                    val ver = eqVersionVolatile
+                    if (ver != lastEqVersion) {
+                        lastEqVersion = ver
+                        if (useRust) {
                             NativeRustDsp.updateEq(rustHandle, eqGainsVolatile)
+                        } else {
+                            localEq.updateGains(eqGainsVolatile)
+                            localEq.applyPendingIfDirty()
                         }
-                    } else {
-                        fiveBandEq.applyPendingIfDirty()
                     }
 
                     val effectiveTps = (seq.tempoTps * speedMultiplierVolatile).coerceIn(0.5f, 90f)
@@ -731,14 +815,17 @@ class NoteCraftPlayerEngine(
                             activeVoicesCount = alive
                             highestActiveSlot = newMaxIdx
 
-                            // Balanced polyphonic loudness + monotonic C1 soft-knee limiter + focus ducking
-                            var outL = AudioSynthesizer.softLimit(sumL * 1.02f * duck)
-                            var outR = AudioSynthesizer.softLimit(sumR * 1.02f * duck)
+                            // Balanced polyphonic headroom + DC blocker + EQ + TWS-safe -1.5 dBFS limiter
+                            val gainScale = 0.88f * duck.coerceIn(0f, 1f)
+                            var outL = dcBlocker.processL(sumL * gainScale)
+                            var outR = dcBlocker.processR(sumR * gainScale)
 
                             if (eqOn) {
-                                outL = AudioSynthesizer.softLimit(fiveBandEq.processLeft(outL))
-                                outR = AudioSynthesizer.softLimit(fiveBandEq.processRight(outR))
+                                outL = localEq.processLeft(outL)
+                                outR = localEq.processRight(outR)
                             }
+                            outL = AudioSynthesizer.softLimit(outL)
+                            outR = AudioSynthesizer.softLimit(outR)
 
                             if (captureVis) {
                                 val mono = (outL + outR) * 0.5f
@@ -756,8 +843,22 @@ class NoteCraftPlayerEngine(
                         }
                     }
 
-                    val written = track.write(pcmOut, 0, pcmOut.size)
-                    if (written < 0) break
+                    // Write entire PCM chunk reliably (handles partial writes under Bluetooth A2DP congestion!)
+                    var writeOffset = 0
+                    var writeFailed = false
+                    while (writeOffset < pcmOut.size && playingFlag && myToken == stopToken) {
+                        val written = track.write(pcmOut, writeOffset, pcmOut.size - writeOffset)
+                        if (written < 0) {
+                            writeFailed = true
+                            break
+                        }
+                        if (written == 0) {
+                            Thread.sleep(4L)
+                        } else {
+                            writeOffset += written
+                        }
+                    }
+                    if (writeFailed) break
 
                     // Only push UI updates while app is visible so background playback uses near-zero CPU!
                     if (appForeground && myToken == stopToken) {
@@ -915,12 +1016,14 @@ class NoteCraftPlayerEngine(
 
     private fun applyMediaEqualizer() {
         val eq = mediaEqualizer ?: return
+        val btActive = isBluetoothAudioOutput()
         runCatching {
             eq.enabled = eqEnabledVolatile
             val bandCount = eq.numberOfBands.toInt()
             val range = eq.bandLevelRange
             val minMb = range[0].toFloat()
-            val maxMb = range[1].toFloat()
+            // Cap positive EQ boost gently on Bluetooth/TWS to prevent system SBC/AAC encoder distortion
+            val maxMb = if (btActive) min(range[1].toFloat(), 600f) else range[1].toFloat()
             for (b in 0 until bandCount) {
                 val srcIdx = ((b.toFloat() / max(bandCount - 1, 1)) * 4f).toInt().coerceIn(0, 4)
                 val db = eqGainsVolatile.getOrElse(srcIdx) { 0f }

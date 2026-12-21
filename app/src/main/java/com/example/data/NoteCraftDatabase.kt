@@ -29,6 +29,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE filePath = :path LIMIT 1")
     suspend fun getByPath(path: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks ORDER BY addedAt DESC")
+    suspend fun getAllOnce(): List<TrackEntity>
+
     @Query("SELECT COUNT(*) FROM tracks")
     suspend fun countTracks(): Int
 
@@ -56,6 +59,9 @@ interface HistoryDao {
     @Query("SELECT * FROM play_history ORDER BY playedAt DESC LIMIT 100")
     fun observeHistory(): Flow<List<PlayHistoryEntity>>
 
+    @Query("SELECT * FROM play_history ORDER BY playedAt DESC LIMIT 100")
+    suspend fun getAllOnce(): List<PlayHistoryEntity>
+
     @Insert
     suspend fun insert(entry: PlayHistoryEntity)
 
@@ -70,6 +76,9 @@ interface HistoryDao {
 interface AlbumDao {
     @Query("SELECT * FROM custom_albums ORDER BY name ASC")
     fun observeAlbums(): Flow<List<AlbumEntity>>
+
+    @Query("SELECT * FROM custom_albums ORDER BY name ASC")
+    suspend fun getAllOnce(): List<AlbumEntity>
 
     @Query("SELECT * FROM custom_albums WHERE name = :name LIMIT 1")
     suspend fun getByName(name: String): AlbumEntity?
@@ -91,6 +100,9 @@ interface AlbumDao {
 interface TrackAlbumDao {
     @Query("SELECT * FROM track_albums")
     fun observeAll(): Flow<List<TrackAlbumCrossRef>>
+
+    @Query("SELECT * FROM track_albums")
+    suspend fun getAllOnce(): List<TrackAlbumCrossRef>
 
     @Query("SELECT albumName FROM track_albums WHERE trackId = :trackId")
     suspend fun getAlbumsForTrack(trackId: Long): List<String>

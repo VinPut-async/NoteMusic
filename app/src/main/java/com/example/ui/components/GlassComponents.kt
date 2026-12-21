@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,6 +24,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -107,9 +111,73 @@ fun NoteCraftBackdrop(
     }
 }
 
+/** Uniform structural border width shared across every Frost Glass & M3 card, dock, rail, and badge. */
+val UNIFIED_GLASS_BORDER_WIDTH: Dp = 1.dp
+
+/** Varied playful geometric shapes for equal-size square controls in Material Design 3 Expressive mode. */
+object ExpressiveShapesTokens {
+    val Squircle: Shape = RoundedCornerShape(18.dp)
+    val LeafPillow: Shape = RoundedCornerShape(topStart = 24.dp, topEnd = 10.dp, bottomStart = 10.dp, bottomEnd = 24.dp)
+    val SoftPetal: Shape = RoundedCornerShape(topStart = 10.dp, topEnd = 24.dp, bottomStart = 24.dp, bottomEnd = 10.dp)
+    val Chamfer: Shape = CutCornerShape(14.dp)
+    val Pill: Shape = CircleShape
+
+    fun squareButtonShape(variantIndex: Int, isExpressive: Boolean, fallback: Shape = CircleShape): Shape {
+        if (!isExpressive) return fallback
+        return when (variantIndex % 5) {
+            0 -> LeafPillow
+            1 -> Squircle
+            2 -> Pill
+            3 -> SoftPetal
+            else -> Chamfer
+        }
+    }
+}
+
 /**
- * Adaptive surface card that renders as luminous frosted glass with specular gradient border
- * in Frost Glass mode, or crisp tonal surface in Material 3 mode.
+ * Adds a delicate, glossy 3D-ish specular light shade slightly above and to the right
+ * plus a soft bottom-left bevel shade when Material Design 3 Expressive is active.
+ */
+fun Modifier.expressiveGlossSheen(
+    enabled: Boolean,
+    isDark: Boolean,
+    intensity: Float = 1f
+): Modifier {
+    if (!enabled) return this
+    return this.drawWithContent {
+        drawContent()
+        val w = size.width
+        val h = size.height
+        val radius = maxOf(w, h) * 0.92f
+        val topRightLight = Offset(w * 0.78f, h * 0.14f)
+        val highlightAlpha = (if (isDark) 0.22f else 0.34f) * intensity.coerceIn(0.3f, 1.5f)
+        drawRect(
+            brush = Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = highlightAlpha),
+                    Color.White.copy(alpha = highlightAlpha * 0.28f),
+                    Color.Transparent
+                ),
+                center = topRightLight,
+                radius = radius
+            )
+        )
+        drawRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.Transparent,
+                    Color.Black.copy(alpha = (if (isDark) 0.16f else 0.06f) * intensity)
+                ),
+                start = Offset(w * 0.75f, h * 0.15f),
+                end = Offset(w * 0.12f, h * 0.95f)
+            )
+        )
+    }
+}
+
+/**
+ * Adaptive surface card that renders with a uniform 1.dp frosted glass border in Frost Glass mode,
+ * subtle top-right glossy 3D sheen in M3 Expressive mode, or crisp tonal surface in Material 3 mode.
  */
 @Composable
 fun GlassCard(
@@ -123,21 +191,21 @@ fun GlassCard(
 ) {
     val style = LocalNoteCraftStyle.current
     val bgColor = if (strong) style.glassSurfaceStrong else style.glassSurface
-    val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom, borderAccent) {
-        if (borderAccent != null) {
-            Brush.linearGradient(listOf(borderAccent.copy(alpha = 0.7f), borderAccent.copy(alpha = 0.25f)))
-        } else {
-            Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
-        }
+    val borderColor = remember(style.glassBorderTop, borderAccent, style.isFrostGlass) {
+        borderAccent?.copy(alpha = 0.65f) ?: style.glassBorderTop
     }
-    val borderWidth: Dp = if (style.isFrostGlass || borderAccent != null) 1.dp else 0.8.dp
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
     Column(
         modifier = modifier
             .clip(shape)
             .background(bgColor, shape)
-            .border(borderWidth, borderBrush, shape)
+            .expressiveGlossSheen(
+                enabled = style.isExpressive,
+                isDark = style.isDark,
+                intensity = if (strong) 0.62f else 0.42f
+            )
+            .border(UNIFIED_GLASS_BORDER_WIDTH, borderColor, shape)
             .then(clickMod)
             .padding(contentPadding),
         content = content
@@ -165,7 +233,7 @@ fun FormatBadge(
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
             .background(badgeColor.copy(alpha = 0.18f))
-            .border(0.8.dp, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+            .border(UNIFIED_GLASS_BORDER_WIDTH, badgeColor.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(

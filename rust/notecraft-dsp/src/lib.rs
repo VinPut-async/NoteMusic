@@ -1,10 +1,12 @@
 //! JNI bridge exposing NoteCraft's native Rust DSP engine to Kotlin.
 
+mod backup_codec;
 mod dsp;
+mod nbs_parser;
 
 use dsp::DspEngine;
-use jni::objects::{JClass, JFloatArray, JShortArray};
-use jni::sys::{jboolean, jfloat, jint, jlong, JNI_TRUE};
+use jni::objects::{JByteArray, JClass, JFloatArray, JShortArray};
+use jni::sys::{jboolean, jbyteArray, jfloat, jint, jlong, JNI_TRUE};
 use jni::JNIEnv;
 
 #[no_mangle]
@@ -101,7 +103,7 @@ pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeRenderChunk(
         return 0;
     }
     let sample_count = (frames as usize) * 2;
-    let mut stack_buf = [0i16; 4096]; // Covers default 2048 stereo frames on stack (zero heap alloc!)
+    let mut stack_buf = [0i16; 8192]; // Covers up to 4096 stereo frames (Bluetooth chunk) with zero heap alloc!
     let engine = unsafe { &mut *(handle as *mut DspEngine) };
 
     let alive = if sample_count <= stack_buf.len() {
@@ -145,4 +147,79 @@ pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeGetVisualizerF
     let _ = env.set_float_array_region(&out_blocks, 0, &blocks);
     let _ = env.set_float_array_region(&out_meta, 0, &meta);
     1
+}
+
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeParseNbs(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_bytes: JByteArray,
+) -> jbyteArray {
+    let bytes = match env.convert_byte_array(&raw_bytes) {
+        Ok(b) => b,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    match nbs_parser::parse_nbs_to_packet(&bytes) {
+        Some(packet) => match env.byte_array_from_slice(&packet) {
+            Ok(arr) => arr.into_raw(),
+            Err(_) => std::ptr::null_mut(),
+        },
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeCrc32(
+    mut env: JNIEnv,
+    _class: JClass,
+    data: JByteArray,
+) -> jlong {
+    match env.convert_byte_array(&data) {
+        Ok(bytes) => backup_codec::crc32_ieee(&bytes) as jlong,
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeWrapNcb(
+    mut env: JNIEnv,
+    _class: JClass,
+    payload: JByteArray,
+    includes_audio: jboolean,
+) -> jbyteArray {
+    let bytes = match env.convert_byte_array(&payload) {
+        Ok(b) => b,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let wrapped = backup_codec::wrap_ncb_envelope(&bytes, includes_audio == JNI_TRUE);
+    match env.byte_array_from_slice(&wrapped) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+#[allow(unused_mut)]
+pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeVerifyNcb(
+    mut env: JNIEnv,
+    _class: JClass,
+    ncb_bytes: JByteArray,
+) -> jint {
+    let bytes = match env.convert_byte_array(&ncb_bytes) {
+        Ok(b) => b,
+        Err(_) => return -1,
+    };
+    match backup_codec::verify_ncb_envelope(&bytes) {
+        Ok((offset, includes_audio)) => {
+            if includes_audio {
+                offset as jint | 0x4000_0000
+            } else {
+                offset as jint
+            }
+        }
+        Err(code) => code,
+    }
 }

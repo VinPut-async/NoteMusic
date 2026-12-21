@@ -29,11 +29,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -41,6 +43,8 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.FontDownload
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
@@ -94,10 +98,14 @@ import com.example.data.AccentPalette
 import com.example.data.AppFontChoice
 import com.example.data.BuiltInWallpaper
 import com.example.data.MotionStyle
+import com.example.data.NoteCraftBackupManager
 import com.example.data.ThemeMode
 import com.example.data.ThemeStyle
 import com.example.data.UserSettings
+import com.example.ui.components.ExpressiveShapesTokens
 import com.example.ui.components.GlassCard
+import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
+import com.example.ui.components.expressiveGlossSheen
 import com.example.ui.theme.LocalNoteCraftStyle
 import com.example.ui.theme.fontFamilyFor
 import kotlin.math.roundToInt
@@ -126,6 +134,8 @@ fun SettingsScreen(
     onShareToDiscord: () -> Unit,
     onWorldSessionSynced: (String) -> Unit,
     onWorldSignOut: () -> Unit,
+    onExportBackup: (Uri, Boolean) -> Unit,
+    onImportBackup: (Uri) -> Unit,
     onOpenEqualizer: () -> Unit,
     contentBottomPadding: PaddingValues
 ) {
@@ -134,6 +144,7 @@ fun SettingsScreen(
     val context = LocalContext.current
     var showWorldSignInDialog by remember { mutableStateOf(false) }
     var bridgeUrlDraft by remember(settings.discordBridgeUrl) { mutableStateOf(settings.discordBridgeUrl) }
+    var includeAudioInBackup by remember { mutableStateOf(true) }
 
     LaunchedEffect(openWorldSignInInitially) {
         if (openWorldSignInInitially) {
@@ -154,6 +165,19 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) onImportCustomFont(uri)
+    }
+
+    // Zero-permission SAF launchers for custom NoteCraft .ncb (NCB1) backups
+    val backupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) onExportBackup(uri, includeAudioInBackup)
+    }
+
+    val backupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) onImportBackup(uri)
     }
 
     LazyColumn(
@@ -204,8 +228,13 @@ fun SettingsScreen(
                                             if (selected) accent.copy(alpha = 0.22f)
                                             else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
                                         )
+                                        .expressiveGlossSheen(
+                                            enabled = style.isExpressive,
+                                            isDark = style.isDark,
+                                            intensity = if (selected) 0.85f else 0.50f
+                                        )
                                         .border(
-                                            width = if (selected) 1.5.dp else 0.8.dp,
+                                            width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
                                             color = if (selected) accent else style.glassBorderTop,
                                             shape = RoundedCornerShape(14.dp)
                                         )
@@ -263,9 +292,14 @@ fun SettingsScreen(
                                     if (selected) accent.copy(alpha = 0.20f)
                                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                                 )
+                                .expressiveGlossSheen(
+                                    enabled = style.isExpressive,
+                                    isDark = style.isDark,
+                                    intensity = if (selected) 0.72f else 0.38f
+                                )
                                 .border(
-                                    width = if (selected) 1.5.dp else 0.dp,
-                                    color = if (selected) accent else Color.Transparent,
+                                    width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                    color = if (selected) accent else style.glassBorderTop,
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable { onSetMotionStyle(motion) }
@@ -296,9 +330,14 @@ fun SettingsScreen(
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(AccentPalette.entries) { palette ->
+                    itemsIndexed(AccentPalette.entries) { index, palette ->
                         val color = Color(palette.primaryHex)
                         val selected = settings.accent == palette
+                        val swatchShape = ExpressiveShapesTokens.squareButtonShape(
+                            variantIndex = index,
+                            isExpressive = style.isExpressive,
+                            fallback = CircleShape
+                        )
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -311,12 +350,17 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(CircleShape)
-                                    .background(color)
+                                    .clip(swatchShape)
+                                    .background(color, swatchShape)
+                                    .expressiveGlossSheen(
+                                        enabled = style.isExpressive,
+                                        isDark = style.isDark,
+                                        intensity = 1.0f
+                                    )
                                     .border(
-                                        width = if (selected) 3.dp else 0.dp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        shape = CircleShape
+                                        width = if (selected) 2.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                        color = if (selected) MaterialTheme.colorScheme.onSurface else style.glassBorderTop,
+                                        shape = swatchShape
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -365,7 +409,7 @@ fun SettingsScreen(
                                     .size(width = 84.dp, height = 112.dp)
                                     .clip(RoundedCornerShape(14.dp))
                                     .border(
-                                        width = if (selected) 2.5.dp else 1.dp,
+                                        width = if (selected) 2.dp else UNIFIED_GLASS_BORDER_WIDTH,
                                         color = if (selected) accent else style.glassBorderTop,
                                         shape = RoundedCornerShape(14.dp)
                                     )
@@ -465,9 +509,14 @@ fun SettingsScreen(
                                     if (selected) accent.copy(alpha = 0.18f)
                                     else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
                                 )
+                                .expressiveGlossSheen(
+                                    enabled = style.isExpressive,
+                                    isDark = style.isDark,
+                                    intensity = if (selected) 0.70f else 0.36f
+                                )
                                 .border(
-                                    width = if (selected) 1.5.dp else 0.dp,
-                                    color = if (selected) accent else Color.Transparent,
+                                    width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                    color = if (selected) accent else style.glassBorderTop,
                                     shape = RoundedCornerShape(14.dp)
                                 )
                                 .clickable { onSetFont(font) }
@@ -678,6 +727,7 @@ fun SettingsScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f))
+                                .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -734,6 +784,93 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Equalizer, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Open Custom 5-Band Equalizer")
+                }
+            }
+        }
+
+        // Custom NoteCraft Backup (.ncb / NCB1 CRC-32 verified in Rust)
+        item {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth().testTag("settings_backup_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Rounded.Backup, contentDescription = null, tint = accent)
+                    Column {
+                        Text("Custom Backup (.ncb)", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "NCB1 archive with CRC-32 check (Rust-accelerated)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = style.subtleText
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = "Save or restore your NoteCraft library, albums, play history, theme, equalizer, and optional audio files in one portable .ncb file.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = style.subtleText
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f))
+                        .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Include audio files", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Bundles imported .nbs & audio inside .ncb",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = style.subtleText
+                        )
+                    }
+                    Switch(
+                        checked = includeAudioInBackup,
+                        onCheckedChange = { includeAudioInBackup = it },
+                        modifier = Modifier.testTag("backup_include_audio_switch")
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            backupExportLauncher.launch(NoteCraftBackupManager.suggestedFileName())
+                        },
+                        modifier = Modifier.weight(1f).testTag("backup_export_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.FileUpload,
+                            contentDescription = stringResource(R.string.cd_export_backup),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Export .ncb", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            backupImportLauncher.launch(arrayOf("*/*"))
+                        },
+                        modifier = Modifier.weight(1f).testTag("backup_import_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.FileDownload,
+                            contentDescription = stringResource(R.string.cd_import_backup),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Import .ncb", maxLines = 1)
+                    }
                 }
             }
         }

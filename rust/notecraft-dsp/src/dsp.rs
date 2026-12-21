@@ -35,16 +35,60 @@ impl SinTable {
     }
 }
 
-/// Strictly monotonic C1 soft-knee limiter (linear up to 0.65, asymptotically approaches ±0.98).
+/// Strictly monotonic C1 soft-knee limiter tuned with TWS/Bluetooth headroom.
+/// Linear up to 0.56, smoothly saturates asymptotically toward ±0.84 (-1.5 dBFS)
+/// so lossy Bluetooth SBC/AAC codecs never experience inter-sample clipping distortion.
 #[inline(always)]
 pub fn soft_limit(x: f32) -> f32 {
+    if !x.is_finite() {
+        return 0.0;
+    }
     let ax = x.abs();
-    if ax <= 0.65 {
+    if ax <= 0.56 {
         return x;
     }
-    let d = ax - 0.65;
-    let mag = 0.65 + 0.33 * (d / (d + 0.33));
+    let d = ax - 0.56;
+    let mag = 0.56 + 0.28 * (d / (d + 0.28));
     if x >= 0.0 { mag } else { -mag }
+}
+
+/// First-order stereo DC blocker (~15 Hz high-pass) preventing bass offset distortion on TWS drivers.
+struct DcBlocker {
+    r: f32,
+    prev_in_l: f32,
+    prev_out_l: f32,
+    prev_in_r: f32,
+    prev_out_r: f32,
+}
+
+impl DcBlocker {
+    fn new(sample_rate: f32) -> Self {
+        let r = (1.0 - (2.0 * std::f32::consts::PI * 15.0 / sample_rate)).clamp(0.95, 0.999);
+        Self { r, prev_in_l: 0.0, prev_out_l: 0.0, prev_in_r: 0.0, prev_out_r: 0.0 }
+    }
+
+    #[inline(always)]
+    fn process_l(&mut self, x: f32) -> f32 {
+        let y = x - self.prev_in_l + self.r * self.prev_out_l;
+        self.prev_in_l = x;
+        self.prev_out_l = if y.is_finite() { y } else { 0.0 };
+        self.prev_out_l
+    }
+
+    #[inline(always)]
+    fn process_r(&mut self, x: f32) -> f32 {
+        let y = x - self.prev_in_r + self.r * self.prev_out_r;
+        self.prev_in_r = x;
+        self.prev_out_r = if y.is_finite() { y } else { 0.0 };
+        self.prev_out_r
+    }
+
+    fn reset(&mut self) {
+        self.prev_in_l = 0.0;
+        self.prev_out_l = 0.0;
+        self.prev_in_r = 0.0;
+        self.prev_out_r = 0.0;
+    }
 }
 
 #[derive(Clone)]
@@ -711,6 +755,7 @@ pub struct DspEngine {
     voices: Vec<VoiceSlot>,
     highest_active: usize,
     eq: FiveBandEq,
+    dc_blocker: DcBlocker,
     vis: VisualizerState,
 }
 
@@ -725,6 +770,7 @@ impl DspEngine {
             voices: (0..voice_count).map(|_| VoiceSlot::new()).collect(),
             highest_active: 0,
             eq: FiveBandEq::new(sr as f64),
+            dc_blocker: DcBlocker::new(sr),
             vis: VisualizerState::new(),
         }
     }
@@ -735,6 +781,7 @@ impl DspEngine {
         }
         self.highest_active = 0;
         self.eq.reset();
+        self.dc_blocker.reset();
         self.vis.reset();
     }
 
@@ -796,7 +843,7 @@ impl DspEngine {
         duck_gain: f32,
     ) -> i32 {
         let max_frames = (out_buf.len() / 2).min(frames);
-        let gain_scale = 1.02 * duck_gain;
+        let gain_scale = 0.88 * duck_gain.clamp(0.0, 1.0);
         let mut alive = 0i32;
         let mut chunk_peak = 0.0f32;
         let wave_step = (max_frames / 48).max(1);
@@ -823,13 +870,17 @@ impl DspEngine {
             self.highest_active = new_max;
             alive = frame_alive;
 
-            let mut out_l = soft_limit(sum_l * gain_scale);
-            let mut out_r = soft_limit(sum_r * gain_scale);
+            let mut out_l = self.dc_blocker.process_l(sum_l * gain_scale);
+            let mut out_r = self.dc_blocker.process_r(sum_r * gain_scale);
 
             if eq_enabled {
-                out_l = soft_limit(self.eq.process_left(out_l));
-                out_r = soft_limit(self.eq.process_right(out_r));
+                out_l = self.eq.process_left(out_l);
+                out_r = self.eq.process_right(out_r);
             }
+
+            // Final TWS-safe monotonic limiter (-1.5 dBFS ceiling prevents BT SBC/AAC clipping)
+            out_l = soft_limit(out_l);
+            out_r = soft_limit(out_r);
 
             let mono = (out_l + out_r) * 0.5;
             let am = mono.abs();

@@ -27,6 +27,7 @@ import com.example.data.BuiltInWallpaper
 import com.example.data.LibraryRepository
 import com.example.data.MotionStyle
 import com.example.data.NoteBlockWorldRepository
+import com.example.data.NoteCraftBackupManager
 import com.example.data.NoteCraftDatabase
 import com.example.data.PlayHistoryEntity
 import com.example.data.SettingsRepository
@@ -86,6 +87,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     val libraryRepo = LibraryRepository(application, db)
     val settingsRepo = SettingsRepository(application)
     private val worldRepo = NoteBlockWorldRepository()
+    private val backupManager = NoteCraftBackupManager(application, db, settingsRepo)
     private val discordPresence = DiscordPresenceManager(application)
     private val transferNotifications = TransferNotificationManager(application)
     private val networkMonitor = NetworkStatusMonitor(application)
@@ -911,6 +913,65 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             isPlaying = playState.isPlaying,
             engineLabel = engineLabel
         )
+    }
+
+    // --- Custom .ncb Backup Export & Import ---
+    fun exportBackupToUri(uri: Uri, includeAudioFiles: Boolean) = viewModelScope.launch {
+        transferNotifications.showProgress(
+            notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+            title = "Exporting .ncb Backup",
+            detail = if (includeAudioFiles) "Packing library, settings & audio..." else "Packing library & settings...",
+            indeterminate = true,
+            isUpload = true
+        )
+        backupManager.exportToUri(uri, settings.value, includeAudioFiles)
+            .onSuccess { summary ->
+                _uiState.update { it.copy(statusMessage = "Export complete: $summary") }
+                transferNotifications.showComplete(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Backup Exported (.ncb)",
+                    detail = summary
+                )
+            }
+            .onFailure { err ->
+                val msg = err.message ?: "Export error"
+                _uiState.update { it.copy(statusMessage = "Backup export failed: $msg") }
+                transferNotifications.showError(
+                    notificationId = TransferNotificationManager.NOTIF_UPLOAD,
+                    title = "Backup Export Failed",
+                    detail = msg
+                )
+            }
+    }
+
+    fun importBackupFromUri(uri: Uri) = viewModelScope.launch {
+        transferNotifications.showProgress(
+            notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+            title = "Restoring .ncb Backup",
+            detail = "Verifying NCB1 checksum...",
+            indeterminate = true,
+            isUpload = false
+        )
+        backupManager.importFromUri(uri)
+            .onSuccess { res ->
+                val engineTag = if (res.verifiedByRust) "Rust CRC-32 verified" else "CRC-32 verified"
+                val detail = "Restored ${res.restoredTracks} tracks, ${res.restoredAlbums} albums (${res.restoredAudioFiles} audio files) · $engineTag"
+                _uiState.update { it.copy(statusMessage = detail) }
+                transferNotifications.showComplete(
+                    notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                    title = "Backup Restored (.ncb)",
+                    detail = detail
+                )
+            }
+            .onFailure { err ->
+                val msg = err.message ?: "Invalid backup file"
+                _uiState.update { it.copy(statusMessage = "Backup import failed: $msg") }
+                transferNotifications.showError(
+                    notificationId = TransferNotificationManager.NOTIF_DOWNLOAD,
+                    title = "Backup Import Failed",
+                    detail = msg
+                )
+            }
     }
 
     fun setWallpaper(wp: BuiltInWallpaper) = viewModelScope.launch { settingsRepo.setWallpaper(wp) }

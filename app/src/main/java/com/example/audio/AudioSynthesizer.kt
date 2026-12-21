@@ -33,13 +33,45 @@ object AudioSynthesizer {
         return SIN_TABLE[idx]
     }
 
-    /** Smooth, strictly monotonic C1 soft-knee limiter preventing both clipping and wave-folding. */
+    /**
+     * Smooth, strictly monotonic C1 soft-knee limiter tuned with TWS/Bluetooth headroom.
+     * Linear up to 0.56 and saturates asymptotically toward ±0.84 (-1.5 dBFS) so lossy
+     * Bluetooth SBC/AAC encoders never distort on inter-sample peaks.
+     */
     fun softLimit(x: Float): Float {
+        if (!x.isFinite()) return 0f
         val ax = abs(x)
-        if (ax <= 0.65f) return x
-        val d = ax - 0.65f
-        val mag = 0.65f + 0.33f * (d / (d + 0.33f))
+        if (ax <= 0.56f) return x
+        val d = ax - 0.56f
+        val mag = 0.56f + 0.28f * (d / (d + 0.28f))
         return if (x >= 0f) mag else -mag
+    }
+
+    /** First-order stereo DC blocker (~15 Hz high-pass) preventing TWS driver buzz/distortion. */
+    class DcBlocker(sampleRate: Int = SAMPLE_RATE) {
+        private val r = (1.0 - (2.0 * PI * 15.0 / sampleRate.coerceAtLeast(8000))).toFloat().coerceIn(0.95f, 0.999f)
+        private var prevInL = 0f
+        private var prevOutL = 0f
+        private var prevInR = 0f
+        private var prevOutR = 0f
+
+        fun processL(x: Float): Float {
+            val y = x - prevInL + r * prevOutL
+            prevInL = x
+            prevOutL = if (y.isFinite()) y else 0f
+            return prevOutL
+        }
+
+        fun processR(x: Float): Float {
+            val y = x - prevInR + r * prevOutR
+            prevInR = x
+            prevOutR = if (y.isFinite()) y else 0f
+            return prevOutR
+        }
+
+        fun reset() {
+            prevInL = 0f; prevOutL = 0f; prevInR = 0f; prevOutR = 0f
+        }
     }
 
     /**
@@ -83,6 +115,9 @@ object AudioSynthesizer {
         var harmDecayMul = 0.9995f
         var fadeOutStart = 1
 
+        private var slotSampleRate: Int = SAMPLE_RATE
+        private var slotInvSr: Float = INV_SR
+
         fun trigger(
             inst: NbsInstrument,
             key: Int,
@@ -90,8 +125,13 @@ object AudioSynthesizer {
             panL: Float,
             panR: Float,
             engineMode: SoundEngineMode,
-            seed: Int
+            seed: Int,
+            sampleRate: Int = SAMPLE_RATE
         ) {
+            slotSampleRate = sampleRate.coerceAtLeast(8000)
+            slotInvSr = 1f / slotSampleRate
+            val INV_SR = slotInvSr
+            val SAMPLE_RATE = slotSampleRate
             active = true
             fadingOut = false
             fadeOutGain = 1f
@@ -351,7 +391,7 @@ object AudioSynthesizer {
                     fastSin(p1) * 0.58f + fastSin(p1 * 2f) * 0.26f + fastSin(p1 * 3f) * 0.12f
                 }
                 NbsInstrument.FLUTE -> {
-                    vibPhase += 5.2f * INV_SR
+                    vibPhase += 5.2f * slotInvSr
                     phase1 = p1 + phaseInc1 * (1f + fastSin(vibPhase) * 0.004f)
                     fastSin(p1) * 0.86f + fastSin(p1 * 2f) * 0.11f + nextNoise() * 0.03f
                 }
@@ -386,7 +426,7 @@ object AudioSynthesizer {
                     sq1 + sq2
                 }
                 NbsInstrument.DIDGERIDOO -> {
-                    vibPhase += 7.0f * INV_SR
+                    vibPhase += 7.0f * slotInvSr
                     phase1 = p1 + phaseInc1
                     val mod = 0.5f + 0.5f * fastSin(vibPhase)
                     fastSin(p1) * 0.65f + fastSin(p1 * 2f) * 0.28f * mod + fastSin(p1 * 3f) * 0.12f
@@ -438,7 +478,7 @@ object AudioSynthesizer {
             }
 
             val p2 = phase2
-            vibPhase += 4.8f * INV_SR
+            vibPhase += 4.8f * slotInvSr
             val vib = 1f + fastSin(vibPhase) * 0.0022f
             phase1 = p1 + phaseInc1 * vib
             phase2 = p2 + phaseInc2 * vib

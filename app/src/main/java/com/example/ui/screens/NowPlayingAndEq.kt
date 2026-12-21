@@ -105,9 +105,12 @@ import com.example.audio.VisualizerSnapshot
 import com.example.audio.VisualizerStyle
 import com.example.data.TrackEntity
 import com.example.ui.components.CachedAlbumThumb
+import com.example.ui.components.ExpressiveShapesTokens
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.components.InteractiveAudioVisualizerHost
+import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
+import com.example.ui.components.expressiveGlossSheen
 import com.example.ui.components.formatDuration
 import com.example.ui.theme.LocalNoteCraftStyle
 import kotlinx.coroutines.flow.StateFlow
@@ -283,7 +286,8 @@ fun NowPlayingOverlay(
                 Box(
                     modifier = swipeGesturesModifier
                         .clip(RoundedCornerShape(24.dp))
-                        .border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.55f)
+                        .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(24.dp))
                         .pointerInput(onTogglePlay) {
                             detectTapGestures(
                                 onDoubleTap = {
@@ -401,33 +405,72 @@ fun NowPlayingOverlay(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Main Transport Controls
+            // Main Transport Controls (distinct playful shapes & subtle glossy top-right 3D sheen in M3 Expressive)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("shuffle_button")) {
+                val shuffleShape = ExpressiveShapesTokens.squareButtonShape(0, style.isExpressive)
+                val prevShape = ExpressiveShapesTokens.squareButtonShape(1, style.isExpressive)
+                val playShape = ExpressiveShapesTokens.squareButtonShape(2, style.isExpressive)
+                val nextShape = ExpressiveShapesTokens.squareButtonShape(3, style.isExpressive)
+                val repeatShape = ExpressiveShapesTokens.squareButtonShape(4, style.isExpressive)
+
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(shuffleShape)
+                        .background(
+                            if (style.isExpressive) {
+                                if (shuffleEnabled) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
+                            } else Color.Transparent
+                        )
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
+                        .then(
+                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, shuffleShape)
+                            else Modifier
+                        )
+                        .clickable(onClick = onToggleShuffle)
+                        .testTag("shuffle_button"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         Icons.Rounded.Shuffle,
                         contentDescription = stringResource(R.string.cd_shuffle),
                         tint = if (shuffleEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onPrev, modifier = Modifier.testTag("prev_button")) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(prevShape)
+                        .background(
+                            if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+                        )
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
+                        .then(
+                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, prevShape)
+                            else Modifier
+                        )
+                        .clickable(onClick = onPrev)
+                        .testTag("prev_button"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         Icons.Rounded.SkipPrevious,
                         contentDescription = stringResource(R.string.cd_previous),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
                 Box(
                     modifier = Modifier
                         .size(68.dp)
-                        .clip(CircleShape)
+                        .clip(playShape)
                         .background(
                             Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary))
                         )
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.25f)
                         .clickable(onClick = onTogglePlay)
                         .testTag("player_play_pause_button"),
                     contentAlignment = Alignment.Center
@@ -439,14 +482,46 @@ fun NowPlayingOverlay(
                         modifier = Modifier.size(36.dp)
                     )
                 }
-                IconButton(onClick = onNext, modifier = Modifier.testTag("next_button")) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(nextShape)
+                        .background(
+                            if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+                        )
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
+                        .then(
+                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, nextShape)
+                            else Modifier
+                        )
+                        .clickable(onClick = onNext)
+                        .testTag("next_button"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         Icons.Rounded.SkipNext,
                         contentDescription = stringResource(R.string.cd_next),
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
-                IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("repeat_button")) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(repeatShape)
+                        .background(
+                            if (style.isExpressive) {
+                                if (repeatMode != RepeatMode.OFF) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
+                            } else Color.Transparent
+                        )
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
+                        .then(
+                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, repeatShape)
+                            else Modifier
+                        )
+                        .clickable(onClick = onCycleRepeat)
+                        .testTag("repeat_button"),
+                    contentAlignment = Alignment.Center
+                ) {
                     Icon(
                         imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                         contentDescription = stringResource(R.string.cd_loop),

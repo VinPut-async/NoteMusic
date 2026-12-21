@@ -97,8 +97,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.MainDestination
 import com.example.ui.NoteCraftViewModel
 import com.example.ui.components.ConnectivityPulseOverlay
+import com.example.ui.components.ExpressiveShapesTokens
 import com.example.ui.components.MiniPlayerHost
 import com.example.ui.components.NoteCraftBackdrop
+import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
+import com.example.ui.components.expressiveGlossSheen
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.example.ui.screens.AlbumsScreen
@@ -306,12 +309,16 @@ private fun NoteCraftApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 floatingActionButton = {
                     if (ui.currentDestination == MainDestination.LIBRARY && !ui.isNowPlayingOpen) {
+                        val fabShape = if (style.isExpressive) ExpressiveShapesTokens.LeafPillow else RoundedCornerShape(16.dp)
                         FloatingActionButton(
                             onClick = { filePicker.launch(arrayOf("*/*")) },
+                            shape = fabShape,
                             containerColor = style.accentColor,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier
                                 .padding(bottom = if (ui.currentTrack != null && useRail) 72.dp else 0.dp)
+                                .clip(fabShape)
+                                .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.15f)
                                 .testTag("fab_import_file")
                         ) {
                             Icon(
@@ -360,9 +367,6 @@ private fun NoteCraftApp(
                         .padding(top = topClearance)
                 ) {
                     if (useRail) {
-                        val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
-                            Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
-                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxHeight()
@@ -376,7 +380,8 @@ private fun NoteCraftApp(
                                     .fillMaxHeight()
                                     .shadow(if (style.isDark) 8.dp else 4.dp, RoundedCornerShape(28.dp))
                                     .clip(RoundedCornerShape(28.dp))
-                                    .border(1.dp, borderBrush, RoundedCornerShape(28.dp))
+                                    .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.45f)
+                                    .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(28.dp))
                             ) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 NAV_ITEMS.forEach { item ->
@@ -517,6 +522,8 @@ private fun NoteCraftApp(
                                     onShareToDiscord = viewModel::shareNowPlayingToDiscord,
                                     onWorldSessionSynced = { label -> viewModel.refreshWorldSessionFromCookies(label, retrySearch = true) },
                                     onWorldSignOut = viewModel::signOutWorld,
+                                    onExportBackup = viewModel::exportBackupToUri,
+                                    onImportBackup = viewModel::importBackupFromUri,
                                     onOpenEqualizer = { viewModel.setEqualizerOpen(true) },
                                     contentBottomPadding = bodyBottomPad
                                 )
@@ -670,9 +677,6 @@ private fun FloatingRoundedDock(
     modifier: Modifier = Modifier
 ) {
     val style = LocalNoteCraftStyle.current
-    val borderBrush = remember(style.glassBorderTop, style.glassBorderBottom) {
-        Brush.linearGradient(listOf(style.glassBorderTop, style.glassBorderBottom))
-    }
     val dockShape = RoundedCornerShape(30.dp)
     val dockBg = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface
 
@@ -682,13 +686,19 @@ private fun FloatingRoundedDock(
             .shadow(elevation = if (style.isDark) 10.dp else 6.dp, shape = dockShape)
             .clip(dockShape)
             .background(dockBg)
-            .border(1.dp, borderBrush, dockShape)
+            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.45f)
+            .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, dockShape)
             .padding(horizontal = 6.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        NAV_ITEMS.forEach { item ->
+        NAV_ITEMS.forEachIndexed { idx, item ->
             val selected = selectedDest == item.dest
+            val itemShape = if (selected && style.isExpressive) {
+                ExpressiveShapesTokens.squareButtonShape(idx, isExpressive = true)
+            } else {
+                RoundedCornerShape(22.dp)
+            }
             val scale by animateFloatAsState(
                 targetValue = if (selected) 1.06f else 1.0f,
                 animationSpec = tabSpringSpec(motionStyle),
@@ -702,8 +712,9 @@ private fun FloatingRoundedDock(
                         scaleX = scale
                         scaleY = scale
                     }
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(itemShape)
                     .background(if (selected) style.accentSoft else Color.Transparent)
+                    .expressiveGlossSheen(enabled = selected && style.isExpressive, isDark = style.isDark, intensity = 0.85f)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = androidx.compose.material3.ripple(bounded = true, color = style.accentColor)
