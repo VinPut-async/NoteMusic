@@ -3,7 +3,7 @@
 //! Offloads heavy binary decoding and heuristic fallback recovery out of Kotlin/GC
 //! and emits a compact, zero-overhead binary packet back to the JVM layer:
 //!   header:
-//!     magic:      [u8; 4] = b"NBSR"
+//!     magic:      [u8; 4] = b"NBS2" (backwards-compatible superset of NBSR)
 //!     nbs_ver:    u8
 //!     vanilla_ic: u8
 //!     time_sig:   u8
@@ -20,6 +20,10 @@
 //!       tick: u32 (LE), layer: u16 (LE), inst: u8, key: u8, vel: u8, pan: u8, pitch: i16 (LE)  (12 bytes each)
 //!     layers[layer_out_cnt]:
 //!       u32 count (LE), then for each: locked: u8, vol: u8, stereo: u8, name_len: u16 (LE), name bytes
+//!     custom_instruments[custom_cnt]:
+//!       u32 count (LE), then for each: key: u8, press_key: u8, name_len: u16 (LE) + name, file_len: u16 (LE) + file
+
+pub const MAX_NBS_BYTES: usize = 16 * 1024 * 1024;
 
 struct Cursor<'a> {
     data: &'a [u8],
@@ -132,6 +136,13 @@ struct ParsedLayer {
     name: String,
 }
 
+struct ParsedCustomInstrument {
+    name: String,
+    sound_file: String,
+    key: u8,
+    press_key: bool,
+}
+
 struct ParsedNbs {
     nbs_version: u8,
     vanilla_instruments: u8,
@@ -150,10 +161,11 @@ struct ParsedNbs {
     repair_log: Vec<String>,
     notes: Vec<ParsedNote>,
     layers: Vec<ParsedLayer>,
+    custom_instruments: Vec<ParsedCustomInstrument>,
 }
 
 fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
-    if bytes.len() < 6 {
+    if bytes.len() < 6 || bytes.len() > MAX_NBS_BYTES {
         return None;
     }
     let mut cur = Cursor::new(bytes);
@@ -308,6 +320,45 @@ fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
         layers.push(ParsedLayer { locked, vol, stereo, name });
     }
 
+    let mut custom_instruments = Vec::new();
+    if cur.remaining() >= 1 {
+        let custom_count = cur.u8() as usize;
+        if (1..=240).contains(&custom_count) {
+            for _ in 0..custom_count {
+                if cur.remaining() < 8 {
+                    break;
+                }
+                let inst_name_len = cur.peek_i32();
+                if inst_name_len < 0 || inst_name_len > 256 || cur.remaining() < 4 + (inst_name_len as usize) {
+                    break;
+                }
+                let inst_name = cur.read_str_exact(inst_name_len as usize);
+                if cur.remaining() < 4 {
+                    break;
+                }
+                let file_len = cur.peek_i32();
+                if file_len < 0 || file_len > 512 || cur.remaining() < 4 + (file_len as usize) {
+                    break;
+                }
+                let sound_file = cur.read_str_exact(file_len as usize);
+                let key = if cur.remaining() >= 1 { cur.u8().min(87) } else { 45 };
+                let press_key = cur.remaining() >= 1 && cur.u8() != 0;
+                custom_instruments.push(ParsedCustomInstrument {
+                    name: inst_name,
+                    sound_file,
+                    key,
+                    press_key,
+                });
+            }
+            if !custom_instruments.is_empty() {
+                log.push(format!(
+                    "Detected {} custom instrument definitions (mapped to built-in fallback synth).",
+                    custom_instruments.len()
+                ));
+            }
+        }
+    }
+
     Some(ParsedNbs {
         nbs_version,
         vanilla_instruments,
@@ -326,6 +377,7 @@ fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
         repair_log: log,
         notes,
         layers,
+        custom_instruments,
     })
 }
 
@@ -348,10 +400,13 @@ fn write_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(&b[..len as usize]);
 }
 
-/// Parses `.nbs` bytes in Rust (with multi-version fallback) and returns packed `NBSR` binary.
+/// Parses `.nbs` bytes in Rust (with multi-version fallback) and returns packed `NBS2` binary.
 pub fn parse_nbs_to_packet(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 6 || bytes.len() > MAX_NBS_BYTES {
+        return None;
+    }
     let mut best = parse_core(bytes);
-    if best.as_ref().map(|p| p.notes.is_empty()).unwrap_or(true) && bytes.len() >= 6 {
+    if best.as_ref().map(|p| p.notes.is_empty()).unwrap_or(true) {
         let mut patched = bytes.to_vec();
         let mut best_score = 0usize;
         for ver in [5u8, 4, 3, 2, 1, 6] {
@@ -377,8 +432,12 @@ pub fn parse_nbs_to_packet(bytes: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
 
-    let mut out = Vec::with_capacity(64 + parsed.notes.len() * 12 + parsed.layers.len() * 16);
-    out.extend_from_slice(b"NBSR");
+    let mut out = Vec::with_capacity(
+        64 + parsed.notes.len() * 12
+            + parsed.layers.len() * 16
+            + parsed.custom_instruments.len() * 24,
+    );
+    out.extend_from_slice(b"NBS2");
     out.push(parsed.nbs_version);
     out.push(parsed.vanilla_instruments);
     out.push(parsed.time_sig);
@@ -418,5 +477,85 @@ pub fn parse_nbs_to_packet(bytes: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(&nlen.to_le_bytes());
         out.extend_from_slice(&nb[..nlen as usize]);
     }
+
+    out.extend_from_slice(&(parsed.custom_instruments.len() as u32).to_le_bytes());
+    for ci in &parsed.custom_instruments {
+        out.push(ci.key);
+        out.push(u8::from(ci.press_key));
+        let nb = ci.name.as_bytes();
+        let nlen = nb.len().min(256) as u16;
+        out.extend_from_slice(&nlen.to_le_bytes());
+        out.extend_from_slice(&nb[..nlen as usize]);
+        let fb = ci.sound_file.as_bytes();
+        let flen = fb.len().min(512) as u16;
+        out.extend_from_slice(&flen.to_le_bytes());
+        out.extend_from_slice(&fb[..flen as usize]);
+    }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn push_nbs_str(out: &mut Vec<u8>, s: &str) {
+        out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        out.extend_from_slice(s.as_bytes());
+    }
+
+    #[test]
+    fn parses_open_nbs_v5_with_empty_strings_and_custom_instrument() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&0u16.to_le_bytes()); // OpenNBS marker
+        raw.push(5); // version
+        raw.push(16); // vanilla instruments
+        raw.extend_from_slice(&12u16.to_le_bytes()); // song length
+        raw.extend_from_slice(&1u16.to_le_bytes()); // height
+        push_nbs_str(&mut raw, "Test Song");
+        push_nbs_str(&mut raw, ""); // empty author must advance 4 bytes!
+        push_nbs_str(&mut raw, "");
+        push_nbs_str(&mut raw, "Desc");
+        raw.extend_from_slice(&1000u16.to_le_bytes()); // 10.0 TPS
+        raw.extend_from_slice(&[0, 0, 4]); // autosave + ts
+        raw.extend_from_slice(&[0u8; 20]); // stats
+        push_nbs_str(&mut raw, ""); // empty midi name
+        raw.extend_from_slice(&[1, 2]); // loop on, 2 loops
+        raw.extend_from_slice(&4u16.to_le_bytes()); // loop start
+
+        // Note at tick 0, layer 0
+        raw.extend_from_slice(&1u16.to_le_bytes()); // tick jump
+        raw.extend_from_slice(&1u16.to_le_bytes()); // layer jump
+        raw.extend_from_slice(&[0, 45, 90, 110]); // inst, key, vel, pan
+        raw.extend_from_slice(&25i16.to_le_bytes()); // pitch
+        raw.extend_from_slice(&0u16.to_le_bytes()); // end layers
+        raw.extend_from_slice(&0u16.to_le_bytes()); // end ticks
+
+        // Layer 0
+        push_nbs_str(&mut raw, "Lead");
+        raw.extend_from_slice(&[0, 95, 100]); // unlocked, vol 95, stereo 100
+
+        // 1 custom instrument
+        raw.push(1);
+        push_nbs_str(&mut raw, "CustomHorn");
+        push_nbs_str(&mut raw, "horn.ogg");
+        raw.push(48);
+        raw.push(1);
+
+        let pkt = parse_nbs_to_packet(&raw).expect("valid v5 NBS packet");
+        assert_eq!(&pkt[0..4], b"NBS2");
+        assert_eq!(pkt[4], 5); // nbs_ver
+        assert_eq!(pkt[5], 16); // vanilla_ic
+        assert_eq!(pkt[6], 4); // time_sig
+        assert_eq!(pkt[7] & 1, 1); // loop_enabled
+        assert_eq!(pkt[8], 2); // max_loop
+        let note_cnt = u32::from_le_bytes([pkt[28], pkt[29], pkt[30], pkt[31]]);
+        assert_eq!(note_cnt, 1);
+        assert!(pkt.windows(b"CustomHorn".len()).any(|w| w == b"CustomHorn"));
+        assert!(pkt.windows(b"horn.ogg".len()).any(|w| w == b"horn.ogg"));
+    }
+
+    #[test]
+    fn rejects_too_small_input() {
+        assert!(parse_nbs_to_packet(b"abc").is_none());
+    }
 }

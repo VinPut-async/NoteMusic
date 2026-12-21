@@ -149,17 +149,29 @@ impl Biquad {
 
     #[inline(always)]
     fn process_l(&mut self, x: f64) -> f64 {
-        let y = self.b0 * x + self.z1_l;
-        self.z1_l = self.b1 * x - self.a1 * y + self.z2_l;
-        self.z2_l = self.b2 * x - self.a2 * y;
+        let input = if x.is_finite() { x } else { 0.0 };
+        let y = self.b0 * input + self.z1_l;
+        if !y.is_finite() {
+            self.z1_l = 0.0;
+            self.z2_l = 0.0;
+            return 0.0;
+        }
+        self.z1_l = self.b1 * input - self.a1 * y + self.z2_l;
+        self.z2_l = self.b2 * input - self.a2 * y;
         y
     }
 
     #[inline(always)]
     fn process_r(&mut self, x: f64) -> f64 {
-        let y = self.b0 * x + self.z1_r;
-        self.z1_r = self.b1 * x - self.a1 * y + self.z2_r;
-        self.z2_r = self.b2 * x - self.a2 * y;
+        let input = if x.is_finite() { x } else { 0.0 };
+        let y = self.b0 * input + self.z1_r;
+        if !y.is_finite() {
+            self.z1_r = 0.0;
+            self.z2_r = 0.0;
+            return 0.0;
+        }
+        self.z1_r = self.b1 * input - self.a1 * y + self.z2_r;
+        self.z2_r = self.b2 * input - self.a2 * y;
         y
     }
 
@@ -192,7 +204,8 @@ impl FiveBandEq {
 
     pub fn update_gains(&mut self, gains_db: [f32; 5]) {
         for i in 0..5 {
-            let db = gains_db[i].clamp(-12.0, 12.0) as f64;
+            let raw = if gains_db[i].is_finite() { gains_db[i] } else { 0.0 };
+            let db = raw.clamp(-12.0, 12.0) as f64;
             self.bands[i].set_peaking(BAND_FREQS[i], BAND_QS[i], db, self.sample_rate);
         }
     }
@@ -815,6 +828,9 @@ impl DspEngine {
                 chosen = i;
             }
         }
+        let safe_freq = if frequency.is_finite() { frequency.clamp(20.0, 16000.0) } else { 370.0 };
+        let safe_pan_l = if pan_l.is_finite() { pan_l.clamp(0.0, 2.0) } else { 0.0 };
+        let safe_pan_r = if pan_r.is_finite() { pan_r.clamp(0.0, 2.0) } else { 0.0 };
         if found_free || chosen < self.voices.len() {
             if chosen > self.highest_active {
                 self.highest_active = chosen;
@@ -824,13 +840,13 @@ impl DspEngine {
                 self.inv_sr,
                 instrument_id,
                 key,
-                frequency,
-                pan_l,
-                pan_r,
+                safe_freq,
+                safe_pan_l,
+                safe_pan_r,
                 synth_mode,
                 seed,
             );
-            let vel_norm = (pan_l + pan_r).clamp(0.0, 1.5) * 0.66;
+            let vel_norm = (safe_pan_l + safe_pan_r).clamp(0.0, 1.5) * 0.66;
             self.vis.inject_note(key, vel_norm);
         }
     }
@@ -843,7 +859,8 @@ impl DspEngine {
         duck_gain: f32,
     ) -> i32 {
         let max_frames = (out_buf.len() / 2).min(frames);
-        let gain_scale = 0.88 * duck_gain.clamp(0.0, 1.0);
+        let safe_duck = if duck_gain.is_finite() { duck_gain.clamp(0.0, 1.0) } else { 1.0 };
+        let gain_scale = 0.88 * safe_duck;
         let mut alive = 0i32;
         let mut chunk_peak = 0.0f32;
         let wave_step = (max_frames / 48).max(1);
@@ -913,5 +930,52 @@ impl DspEngine {
         out_meta: &mut [f32],
     ) {
         self.vis.step_and_snapshot(&self.sin_table, out_bars, out_wave, out_blocks, out_meta);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn soft_limit_is_tws_safe_and_handles_non_finite() {
+        assert_eq!(soft_limit(f32::NAN), 0.0);
+        assert_eq!(soft_limit(f32::INFINITY), 0.0);
+        assert_eq!(soft_limit(0.4), 0.4);
+        assert!(soft_limit(10.0) < 0.84);
+        assert!(soft_limit(-10.0) > -0.84);
+        assert!(soft_limit(0.7) > soft_limit(0.56));
+    }
+
+    #[test]
+    fn engine_renders_finite_bounded_audio_with_eq_and_48khz() {
+        let mut engine = DspEngine::new(48000, 64);
+        engine.update_eq([f32::NAN, 6.0, 0.0, 3.0, 12.0]);
+        for k in 30..46 {
+            engine.trigger_note(0, k, 440.0, 0.8, 0.8, false, k as u32);
+        }
+        let mut pcm = vec![0i16; 1024 * 2];
+        let alive = engine.render_stereo_i16(&mut pcm, 1024, true, 1.0);
+        assert!(alive > 0);
+        let max_sample = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+        assert!(max_sample > 0);
+        assert!(max_sample <= 27550, "sample exceeded -1.5 dBFS ceiling: {max_sample}");
+
+        let mut bars = [0.0f32; 24];
+        let mut wave = [0.0f32; 48];
+        let mut blocks = [0.0f32; 8];
+        let mut meta = [0.0f32; 2];
+        engine.read_visualizer_frame(&mut bars, &mut wave, &mut blocks, &mut meta);
+        assert!(meta[0].is_finite() && meta[1].is_finite());
+    }
+
+    #[test]
+    fn dc_blocker_attenuates_constant_offset() {
+        let mut dc = DcBlocker::new(48000.0);
+        let mut out = 0.0f32;
+        for _ in 0..4000 {
+            out = dc.process_l(0.5);
+        }
+        assert!(out.abs() < 0.01, "expected DC offset to decay near 0, got {out}");
     }
 }

@@ -2,6 +2,7 @@ package com.example.data
 
 import android.content.Context
 import android.net.Uri
+import androidx.room.withTransaction
 import com.example.BuildConfig
 import com.example.audio.NativeRustDsp
 import com.example.audio.SoundEngineMode
@@ -13,6 +14,8 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.SimpleDateFormat
@@ -51,12 +54,92 @@ class NoteCraftBackupManager(
         const val NCB_EXTENSION = "ncb"
         private const val NCB_MAGIC = "NCB1"
         private const val NCB_VERSION: Short = 1
-        private const val NCB_HEADER_LEN = 16
-        private const val MAX_BACKUP_BYTES = 128 * 1024 * 1024 // 128 MB safety cap
+        internal const val NCB_HEADER_LEN = 16
+        private const val MAX_BACKUP_BYTES = 128 * 1024 * 1024 // 128 MB compressed cap
+        private const val MAX_JSON_ENTRY_BYTES = 4 * 1024 * 1024 // 4 MB per JSON entry
+        private const val MAX_AUDIO_ENTRY_BYTES = 32 * 1024 * 1024 // 32 MB per audio file
+        private const val MAX_TOTAL_UNCOMPRESSED_BYTES = 192L * 1024L * 1024L // zip-bomb guard
+        private const val MAX_ZIP_ENTRIES = 2000
 
         fun suggestedFileName(): String {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
             return "notecraft-backup-$stamp.$NCB_EXTENSION"
+        }
+
+        internal fun wrapKotlinEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray {
+            val crc = CRC32().apply { update(payload) }.value.toInt()
+            val buf = ByteBuffer.allocate(NCB_HEADER_LEN + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+            buf.put(NCB_MAGIC.toByteArray(Charsets.US_ASCII))
+            buf.putShort(NCB_VERSION)
+            buf.putShort(if (includesAudio) 1 else 0)
+            buf.putInt(crc)
+            buf.putInt(payload.size)
+            buf.put(payload)
+            return buf.array()
+        }
+
+        internal fun verifyKotlinEnvelope(bytes: ByteArray): Int {
+            if (bytes.size < NCB_HEADER_LEN) error(describeEnvelopeError(-1))
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+            val magicBytes = ByteArray(4)
+            buf.get(magicBytes)
+            if (String(magicBytes, Charsets.US_ASCII) != NCB_MAGIC) error(describeEnvelopeError(-2))
+            val version = buf.short
+            if (version != NCB_VERSION) error(describeEnvelopeError(-3))
+            buf.short // flags
+            val expectedCrc = buf.int.toLong() and 0xFFFFFFFFL
+            val expectedLen = buf.int.toLong() and 0xFFFFFFFFL
+            if (expectedLen > MAX_BACKUP_BYTES) error(describeEnvelopeError(-6))
+            if (bytes.size.toLong() != NCB_HEADER_LEN + expectedLen) error(describeEnvelopeError(-4))
+            val actualCrc = CRC32().apply { update(bytes, NCB_HEADER_LEN, bytes.size - NCB_HEADER_LEN) }.value
+            if (actualCrc != expectedCrc) error(describeEnvelopeError(-5))
+            return NCB_HEADER_LEN
+        }
+
+        internal fun sanitizeEntryFileName(rawEntryName: String): String? {
+            if (!rawEntryName.startsWith("files/")) return null
+            if (rawEntryName.contains('\u0000') || rawEntryName.contains('\\')) return null
+            val rel = rawEntryName.removePrefix("files/")
+            if (rel.isBlank() || rel.startsWith('/') || rel.contains('/')) return null
+            if (rel == "." || rel == ".." || rel.contains("..")) return null
+            return rel
+        }
+
+        internal fun readBoundedBytes(input: InputStream, maxBytes: Int, label: String): ByteArray {
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) error("Backup entry '$label' exceeds safety size limit.")
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
+        }
+
+        internal fun copyBoundedToStream(input: InputStream, output: OutputStream, maxBytes: Long, label: String): Long {
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) error("Backup entry '$label' exceeds safety size limit.")
+                output.write(buf, 0, read)
+            }
+            return total
+        }
+
+        private fun describeEnvelopeError(code: Int): String = when (code) {
+            -1 -> "Backup file is too small or empty."
+            -2 -> "Invalid file format: missing NCB1 backup signature."
+            -3 -> "Unsupported .ncb backup version."
+            -4 -> "Backup file appears truncated or corrupted."
+            -5 -> "Checksum mismatch: backup file is damaged."
+            -6 -> "Backup payload exceeds 128 MB safety limit."
+            else -> "Invalid .ncb backup file."
         }
     }
 
@@ -156,183 +239,206 @@ class NoteCraftBackupManager(
 
             val zipSlice = rawBytes.copyOfRange(payloadOffset, rawBytes.size)
             val libraryDir = File(context.filesDir, "library").apply { mkdirs() }
+            val libraryCanonicalPrefix = libraryDir.canonicalPath + File.separator
+            val stagedFiles = mutableListOf<Pair<File, File>>()
+            var manifestJson: String? = null
             var settingsJson: String? = null
             var libraryJson: String? = null
-            var restoredAudioFiles = 0
+            var totalUncompressed = 0L
+            var entryCount = 0
 
-            ZipInputStream(ByteArrayInputStream(zipSlice)).use { zis ->
-                while (true) {
-                    val entry = zis.nextEntry ?: break
-                    val name = entry.name
-                    when {
-                        name == "settings.json" -> settingsJson = zis.readBytes().toString(Charsets.UTF_8)
-                        name == "library.json" -> libraryJson = zis.readBytes().toString(Charsets.UTF_8)
-                        name.startsWith("files/") && !entry.isDirectory -> {
-                            val fileName = name.removePrefix("files/").substringAfterLast('/').substringAfterLast('\\')
-                            if (fileName.isNotBlank() && !fileName.contains("..")) {
-                                val dest = File(libraryDir, fileName)
-                                if (dest.canonicalPath.startsWith(libraryDir.canonicalPath)) {
-                                    dest.outputStream().use { out -> zis.copyTo(out, bufferSize = 32 * 1024) }
-                                    restoredAudioFiles++
+            try {
+                ZipInputStream(ByteArrayInputStream(zipSlice)).use { zis ->
+                    while (true) {
+                        val entry = zis.nextEntry ?: break
+                        entryCount++
+                        if (entryCount > MAX_ZIP_ENTRIES) error("Backup contains too many entries.")
+                        val name = entry.name
+                        if (name.contains('\u0000') || name.contains("..")) {
+                            error("Backup contains unsafe entry path.")
+                        }
+                        when {
+                            name == "manifest.json" -> {
+                                val bytes = readBoundedBytes(zis, MAX_JSON_ENTRY_BYTES, name)
+                                totalUncompressed += bytes.size
+                                manifestJson = bytes.toString(Charsets.UTF_8)
+                            }
+                            name == "settings.json" -> {
+                                val bytes = readBoundedBytes(zis, MAX_JSON_ENTRY_BYTES, name)
+                                totalUncompressed += bytes.size
+                                settingsJson = bytes.toString(Charsets.UTF_8)
+                            }
+                            name == "library.json" -> {
+                                val bytes = readBoundedBytes(zis, MAX_JSON_ENTRY_BYTES, name)
+                                totalUncompressed += bytes.size
+                                libraryJson = bytes.toString(Charsets.UTF_8)
+                            }
+                            name.startsWith("files/") && !entry.isDirectory -> {
+                                val safeName = sanitizeEntryFileName(name)
+                                    ?: error("Unsafe audio file path inside backup.")
+                                val dest = File(libraryDir, safeName)
+                                if (!dest.canonicalPath.startsWith(libraryCanonicalPrefix)) {
+                                    error("Blocked path traversal entry inside backup.")
                                 }
+                                val staged = File(libraryDir, "$safeName.ncbpart")
+                                val written = staged.outputStream().use { out ->
+                                    copyBoundedToStream(zis, out, MAX_AUDIO_ENTRY_BYTES.toLong(), name)
+                                }
+                                totalUncompressed += written
+                                stagedFiles.add(staged to dest)
                             }
                         }
+                        if (totalUncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES) {
+                            error("Backup uncompressed size exceeds 192 MB safety limit.")
+                        }
+                        zis.closeEntry()
                     }
-                    zis.closeEntry()
                 }
-            }
 
-            settingsJson?.let { restoreSettings(JSONObject(it)) }
+                // Validate manifest before mutating settings or database
+                val manifestRaw = manifestJson ?: error("Backup is missing manifest.json.")
+                val manifest = JSONObject(manifestRaw)
+                if (manifest.optString("format") != "NCB1" || manifest.optInt("version", 0) != 1) {
+                    error("Incompatible .ncb manifest version.")
+                }
 
-            var restoredTracks = 0
-            var restoredAlbums = 0
-            var restoredHistory = 0
+                var restoredTracks = 0
+                var restoredAlbums = 0
+                var restoredHistory = 0
 
-            libraryJson?.let { rawLib ->
-                val obj = JSONObject(rawLib)
-                val albumArr = obj.optJSONArray("albums") ?: JSONArray()
-                for (i in 0 until albumArr.length()) {
-                    val a = albumArr.getJSONObject(i)
-                    val name = a.optString("name").trim()
-                    if (name.isNotEmpty()) {
-                        db.albumDao().insert(
-                            AlbumEntity(
-                                name = name,
-                                description = a.optString("description"),
-                                accentHex = a.optLong("accentHex", 0xFF10B981),
-                                isFavorite = a.optBoolean("isFavorite", false),
-                                createdAt = a.optLong("createdAt", System.currentTimeMillis())
+                // Commit database restore atomically inside a single Room transaction
+                libraryJson?.let { rawLib ->
+                    val obj = JSONObject(rawLib)
+                    db.withTransaction {
+                        val albumArr = obj.optJSONArray("albums") ?: JSONArray()
+                        for (i in 0 until albumArr.length()) {
+                            val a = albumArr.getJSONObject(i)
+                            val name = a.optString("name").trim()
+                            if (name.isNotEmpty()) {
+                                db.albumDao().insert(
+                                    AlbumEntity(
+                                        name = name,
+                                        description = a.optString("description"),
+                                        accentHex = a.optLong("accentHex", 0xFF10B981),
+                                        isFavorite = a.optBoolean("isFavorite", false),
+                                        createdAt = a.optLong("createdAt", System.currentTimeMillis())
+                                    )
+                                )
+                                restoredAlbums++
+                            }
+                        }
+
+                        val oldToNewTrackId = mutableMapOf<Long, Long>()
+                        val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
+                        for (i in 0 until tracksArr.length()) {
+                            val t = tracksArr.getJSONObject(i)
+                            val oldId = t.optLong("id", 0L)
+                            val storedName = t.optString("fileName")
+                            val origPath = t.optString("filePath")
+                            val safeStored = storedName.takeIf { it.isNotBlank() && !it.contains("..") && !it.contains('/') && !it.contains('\\') }
+                            val bundledFile = safeStored?.let { File(libraryDir, it) }
+                            val resolvedPath = when {
+                                bundledFile != null && (bundledFile.exists() || stagedFiles.any { it.second.name == bundledFile.name }) -> bundledFile.absolutePath
+                                origPath.isNotBlank() && File(origPath).exists() -> origPath
+                                else -> bundledFile?.absolutePath ?: origPath
+                            }
+                            val existing = if (resolvedPath.isNotBlank()) db.trackDao().getByPath(resolvedPath) else null
+                            if (existing != null) {
+                                oldToNewTrackId[oldId] = existing.id
+                            } else {
+                                val newId = db.trackDao().insert(
+                                    TrackEntity(
+                                        id = 0L,
+                                        title = t.optString("title", "Untitled"),
+                                        author = t.optString("author", "Unknown"),
+                                        originalAuthor = t.optString("originalAuthor"),
+                                        description = t.optString("description"),
+                                        album = t.optString("album", "Uncategorized"),
+                                        filePath = resolvedPath,
+                                        fileName = safeStored ?: storedName,
+                                        format = t.optString("format", "NBS"),
+                                        nbsVersion = t.optInt("nbsVersion", 5),
+                                        durationMs = t.optLong("durationMs", 0L),
+                                        bpm = t.optDouble("bpm", 150.0).toFloat(),
+                                        layerCount = t.optInt("layerCount", 1),
+                                        noteCount = t.optInt("noteCount", 0),
+                                        isFavorite = t.optBoolean("isFavorite", false),
+                                        usedFallbackRepair = t.optBoolean("usedFallbackRepair", false),
+                                        repairSummary = t.optString("repairSummary"),
+                                        playCount = t.optInt("playCount", 0),
+                                        lastPlayedAt = t.optLong("lastPlayedAt", 0L),
+                                        addedAt = t.optLong("addedAt", System.currentTimeMillis()),
+                                        sourceUrl = t.optString("sourceUrl")
+                                    )
+                                )
+                                oldToNewTrackId[oldId] = newId
+                                restoredTracks++
+                            }
+                        }
+
+                        val refsArr = obj.optJSONArray("trackAlbums") ?: JSONArray()
+                        val newRefs = mutableListOf<TrackAlbumCrossRef>()
+                        for (i in 0 until refsArr.length()) {
+                            val r = refsArr.getJSONObject(i)
+                            val newId = oldToNewTrackId[r.optLong("trackId")] ?: continue
+                            val albumName = r.optString("albumName").trim()
+                            if (albumName.isNotEmpty()) {
+                                db.albumDao().insertIfAbsent(AlbumEntity(albumName))
+                                newRefs.add(TrackAlbumCrossRef(newId, albumName))
+                            }
+                        }
+                        if (newRefs.isNotEmpty()) db.trackAlbumDao().insertAll(newRefs)
+
+                        val historyArr = obj.optJSONArray("history") ?: JSONArray()
+                        for (i in 0 until historyArr.length()) {
+                            val h = historyArr.getJSONObject(i)
+                            val mappedId = oldToNewTrackId[h.optLong("trackId")] ?: h.optLong("trackId")
+                            db.historyDao().insert(
+                                PlayHistoryEntity(
+                                    trackId = mappedId,
+                                    trackTitle = h.optString("trackTitle"),
+                                    trackAuthor = h.optString("trackAuthor"),
+                                    format = h.optString("format", "NBS"),
+                                    engineMode = h.optString("engineMode", "Note Block"),
+                                    playedAt = h.optLong("playedAt", System.currentTimeMillis())
+                                )
                             )
-                        )
-                        restoredAlbums++
+                            restoredHistory++
+                        }
                     }
                 }
 
-                val oldToNewTrackId = mutableMapOf<Long, Long>()
-                val tracksArr = obj.optJSONArray("tracks") ?: JSONArray()
-                for (i in 0 until tracksArr.length()) {
-                    val t = tracksArr.getJSONObject(i)
-                    val oldId = t.optLong("id", 0L)
-                    val storedName = t.optString("fileName")
-                    val origPath = t.optString("filePath")
-                    val bundledFile = if (storedName.isNotBlank()) File(libraryDir, storedName) else null
-                    val resolvedPath = when {
-                        bundledFile != null && bundledFile.exists() -> bundledFile.absolutePath
-                        origPath.isNotBlank() && File(origPath).exists() -> origPath
-                        else -> bundledFile?.absolutePath ?: origPath
-                    }
-                    val existing = if (resolvedPath.isNotBlank()) db.trackDao().getByPath(resolvedPath) else null
-                    if (existing != null) {
-                        oldToNewTrackId[oldId] = existing.id
+                // Promote staged audio files only after manifest & DB transaction succeed
+                var restoredAudioFiles = 0
+                for ((staged, dest) in stagedFiles) {
+                    if (dest.exists()) dest.delete()
+                    if (staged.renameTo(dest)) {
+                        restoredAudioFiles++
                     } else {
-                        val newId = db.trackDao().insert(
-                            TrackEntity(
-                                id = 0L,
-                                title = t.optString("title", "Untitled"),
-                                author = t.optString("author", "Unknown"),
-                                originalAuthor = t.optString("originalAuthor"),
-                                description = t.optString("description"),
-                                album = t.optString("album", "Uncategorized"),
-                                filePath = resolvedPath,
-                                fileName = storedName,
-                                format = t.optString("format", "NBS"),
-                                nbsVersion = t.optInt("nbsVersion", 5),
-                                durationMs = t.optLong("durationMs", 0L),
-                                bpm = t.optDouble("bpm", 150.0).toFloat(),
-                                layerCount = t.optInt("layerCount", 1),
-                                noteCount = t.optInt("noteCount", 0),
-                                isFavorite = t.optBoolean("isFavorite", false),
-                                usedFallbackRepair = t.optBoolean("usedFallbackRepair", false),
-                                repairSummary = t.optString("repairSummary"),
-                                playCount = t.optInt("playCount", 0),
-                                lastPlayedAt = t.optLong("lastPlayedAt", 0L),
-                                addedAt = t.optLong("addedAt", System.currentTimeMillis()),
-                                sourceUrl = t.optString("sourceUrl")
-                            )
-                        )
-                        oldToNewTrackId[oldId] = newId
-                        restoredTracks++
+                        staged.copyTo(dest, overwrite = true)
+                        staged.delete()
+                        restoredAudioFiles++
                     }
                 }
 
-                val refsArr = obj.optJSONArray("trackAlbums") ?: JSONArray()
-                val newRefs = mutableListOf<TrackAlbumCrossRef>()
-                for (i in 0 until refsArr.length()) {
-                    val r = refsArr.getJSONObject(i)
-                    val newId = oldToNewTrackId[r.optLong("trackId")] ?: continue
-                    val albumName = r.optString("albumName").trim()
-                    if (albumName.isNotEmpty()) {
-                        db.albumDao().insertIfAbsent(AlbumEntity(albumName))
-                        newRefs.add(TrackAlbumCrossRef(newId, albumName))
-                    }
-                }
-                if (newRefs.isNotEmpty()) db.trackAlbumDao().insertAll(newRefs)
+                // Apply settings last so a broken library payload never overwrites user preferences
+                settingsJson?.let { restoreSettings(JSONObject(it)) }
 
-                val historyArr = obj.optJSONArray("history") ?: JSONArray()
-                for (i in 0 until historyArr.length()) {
-                    val h = historyArr.getJSONObject(i)
-                    val mappedId = oldToNewTrackId[h.optLong("trackId")] ?: h.optLong("trackId")
-                    db.historyDao().insert(
-                        PlayHistoryEntity(
-                            trackId = mappedId,
-                            trackTitle = h.optString("trackTitle"),
-                            trackAuthor = h.optString("trackAuthor"),
-                            format = h.optString("format", "NBS"),
-                            engineMode = h.optString("engineMode", "Note Block"),
-                            playedAt = h.optLong("playedAt", System.currentTimeMillis())
-                        )
-                    )
-                    restoredHistory++
-                }
+                BackupImportSummary(
+                    restoredTracks = restoredTracks,
+                    restoredAlbums = restoredAlbums,
+                    restoredHistory = restoredHistory,
+                    restoredAudioFiles = restoredAudioFiles,
+                    verifiedByRust = verifiedByRust
+                )
+            } catch (err: Throwable) {
+                stagedFiles.forEach { (staged, _) -> runCatching { staged.delete() } }
+                throw err
             }
-
-            BackupImportSummary(
-                restoredTracks = restoredTracks,
-                restoredAlbums = restoredAlbums,
-                restoredHistory = restoredHistory,
-                restoredAudioFiles = restoredAudioFiles,
-                verifiedByRust = verifiedByRust
-            )
         }
     }
 
-    private fun wrapKotlinEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray {
-        val crc = CRC32().apply { update(payload) }.value.toInt()
-        val buf = ByteBuffer.allocate(NCB_HEADER_LEN + payload.size).order(ByteOrder.LITTLE_ENDIAN)
-        buf.put(NCB_MAGIC.toByteArray(Charsets.US_ASCII))
-        buf.putShort(NCB_VERSION)
-        buf.putShort(if (includesAudio) 1 else 0)
-        buf.putInt(crc)
-        buf.putInt(payload.size)
-        buf.put(payload)
-        return buf.array()
-    }
 
-    private fun verifyKotlinEnvelope(bytes: ByteArray): Int {
-        if (bytes.size < NCB_HEADER_LEN) error(describeEnvelopeError(-1))
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
-        val magicBytes = ByteArray(4)
-        buf.get(magicBytes)
-        if (String(magicBytes, Charsets.US_ASCII) != NCB_MAGIC) error(describeEnvelopeError(-2))
-        val version = buf.short
-        if (version != NCB_VERSION) error(describeEnvelopeError(-3))
-        buf.short // flags
-        val expectedCrc = buf.int.toLong() and 0xFFFFFFFFL
-        val expectedLen = buf.int.toLong() and 0xFFFFFFFFL
-        if (bytes.size.toLong() != NCB_HEADER_LEN + expectedLen) error(describeEnvelopeError(-4))
-        val actualCrc = CRC32().apply { update(bytes, NCB_HEADER_LEN, bytes.size - NCB_HEADER_LEN) }.value
-        if (actualCrc != expectedCrc) error(describeEnvelopeError(-5))
-        return NCB_HEADER_LEN
-    }
-
-    private fun describeEnvelopeError(code: Int): String = when (code) {
-        -1 -> "Backup file is too small or empty."
-        -2 -> "Invalid file format: missing NCB1 backup signature."
-        -3 -> "Unsupported .ncb backup version."
-        -4 -> "Backup file appears truncated or corrupted."
-        -5 -> "Checksum mismatch: backup file is damaged."
-        else -> "Invalid .ncb backup file."
-    }
 
     private fun putJsonEntry(zip: ZipOutputStream, name: String, content: String) {
         zip.putNextEntry(ZipEntry(name))

@@ -544,7 +544,7 @@ class NoteCraftPlayerEngine(
 
             // 64-slot zero-allocation voice pool (prefer native Rust DSP when bundled!)
             val maxVoices = 64
-            val rustHandle = NativeRustDsp.createEngine(sr, maxVoices)
+            var rustHandle = NativeRustDsp.createEngine(sr, maxVoices)
             val useRust = rustHandle != 0L
             var lastEqVersion = eqVersionVolatile
             if (useRust) {
@@ -898,26 +898,28 @@ class NoteCraftPlayerEngine(
                                     frameId = frameCounter
                                 )
                             } else {
-                                // Mirrored Kotlin asymmetric attack/release smoother (smooth & click-free)
+                                // Mirrored Kotlin asymmetric attack/release smoother matching Rust VisualizerState
                                 val shimmerPhase = (now % 100_000L) * 0.0028f
+                                var barSum = 0f
                                 for (b in 0 until 24) {
-                                    val shimmer = chunkPeak * (0.40f + 0.60f * abs(AudioSynthesizer.fastSin(shimmerPhase + b * 0.14f)))
+                                    val shimmer = chunkPeak * (0.36f + 0.64f * abs(AudioSynthesizer.fastSin(shimmerPhase + b * 0.031f)))
                                     val target = if (barEnergy[b] > shimmer) barEnergy[b] else shimmer
                                     val coeff = if (target > smoothBars[b]) 0.42f else 0.14f
                                     smoothBars[b] = (smoothBars[b] + (target - smoothBars[b]) * coeff).coerceIn(0.05f, 1f)
+                                    barEnergy[b] *= 0.45f
+                                    barSum += smoothBars[b]
                                 }
                                 for (c in 0 until 8) {
                                     val avg = (smoothBars[c * 3] + smoothBars[c * 3 + 1] + smoothBars[c * 3 + 2]) / 3f
-                                    val coeff = if (avg > smoothBlocks[c]) 0.45f else 0.15f
+                                    val coeff = if (avg > smoothBlocks[c]) 0.45f else 0.16f
                                     smoothBlocks[c] = (smoothBlocks[c] + (avg - smoothBlocks[c]) * coeff).coerceIn(0.05f, 1f)
                                 }
                                 for (w in 0 until 48) {
-                                    smoothWave[w] = smoothWave[w] * 0.50f + wavePreview[w] * 0.50f
+                                    smoothWave[w] = smoothWave[w] * 0.55f + wavePreview[w] * 0.45f
                                 }
-                                val pulseTarget = chunkPeak.coerceIn(0f, 1f)
-                                val pulseCoeff = if (pulseTarget > smoothPulse) 0.44f else 0.12f
+                                val pulseTarget = (chunkPeak * 0.72f + (barSum / 24f) * 0.52f).coerceIn(0f, 1f)
+                                val pulseCoeff = if (pulseTarget > smoothPulse) 0.48f else 0.13f
                                 smoothPulse = (smoothPulse + (pulseTarget - smoothPulse) * pulseCoeff).coerceIn(0f, 1f)
-                                barEnergy.fill(0f)
                                 _visualizer.value = VisualizerSnapshot(
                                     bars = smoothBars.copyOf(),
                                     waveform = smoothWave.copyOf(),
@@ -936,7 +938,9 @@ class NoteCraftPlayerEngine(
             } catch (_: InterruptedException) {
                 // Normal pause/stop
             } finally {
-                if (useRust) NativeRustDsp.destroyEngine(rustHandle)
+                val handleToFree = rustHandle
+                rustHandle = 0L
+                if (handleToFree != 0L) NativeRustDsp.destroyEngine(handleToFree)
                 runCatching {
                     track.pause()
                     track.flush()

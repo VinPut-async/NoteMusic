@@ -525,16 +525,26 @@ object AudioSynthesizer {
             }
 
             fun processL(x: Double): Double {
-                val y = b0 * x + z1L
-                z1L = b1 * x - a1 * y + z2L
-                z2L = b2 * x - a2 * y
+                val input = if (x.isFinite()) x else 0.0
+                val y = b0 * input + z1L
+                if (!y.isFinite()) {
+                    z1L = 0.0; z2L = 0.0
+                    return 0.0
+                }
+                z1L = b1 * input - a1 * y + z2L
+                z2L = b2 * input - a2 * y
                 return y
             }
 
             fun processR(x: Double): Double {
-                val y = b0 * x + z1R
-                z1R = b1 * x - a1 * y + z2R
-                z2R = b2 * x - a2 * y
+                val input = if (x.isFinite()) x else 0.0
+                val y = b0 * input + z1R
+                if (!y.isFinite()) {
+                    z1R = 0.0; z2R = 0.0
+                    return 0.0
+                }
+                z1R = b1 * input - a1 * y + z2R
+                z2R = b2 * input - a2 * y
                 return y
             }
 
@@ -549,7 +559,8 @@ object AudioSynthesizer {
 
         fun updateGains(gainsDb: List<Float>) {
             for (i in 0 until 5) {
-                pendingGains[i] = gainsDb.getOrElse(i) { 0f }.coerceIn(-12f, 12f)
+                val raw = gainsDb.getOrElse(i) { 0f }
+                pendingGains[i] = if (raw.isFinite()) raw.coerceIn(-12f, 12f) else 0f
             }
             dirty = true
         }

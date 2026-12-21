@@ -23,6 +23,9 @@ object NbsParser {
         if (bytes.size < 6) {
             return emptyFallback(cleanTitle, "File is too small (${bytes.size} bytes) to be a valid NBS file.")
         }
+        if (bytes.size > NativeRustDsp.MAX_NBS_BYTES) {
+            return emptyFallback(cleanTitle, "File exceeds 16 MB NBS safety limit.")
+        }
 
         // Fast-path: parse binary .nbs natively in Rust when libnotecraft_dsp.so is bundled
         NativeRustDsp.parseNbsPacket(bytes)?.let { packet ->
@@ -386,15 +389,17 @@ object NbsParser {
         return String(strBytes, Charset.forName("UTF-8")).replace("\u0000", "").trim()
     }
 
-    private fun decodeRustNbsPacket(packet: ByteArray, fallbackTitle: String): ParsedSequence? {
+    internal fun decodeRustNbsPacket(packet: ByteArray, fallbackTitle: String): ParsedSequence? {
         if (packet.size < 32) return null
         return runCatching {
             val buf = ByteBuffer.wrap(packet).order(ByteOrder.LITTLE_ENDIAN)
-            if (buf.get().toInt().toChar() != 'N' ||
-                buf.get().toInt().toChar() != 'B' ||
-                buf.get().toInt().toChar() != 'S' ||
-                buf.get().toInt().toChar() != 'R'
-            ) return null
+            val m0 = buf.get().toInt().toChar()
+            val m1 = buf.get().toInt().toChar()
+            val m2 = buf.get().toInt().toChar()
+            val m3 = buf.get().toInt().toChar()
+            val isV2 = (m0 == 'N' && m1 == 'B' && m2 == 'S' && m3 == '2')
+            val isLegacyV1 = (m0 == 'N' && m1 == 'B' && m2 == 'S' && m3 == 'R')
+            if (!isV2 && !isLegacyV1) return null
 
             val nbsVersion = buf.u8()
             val vanillaIc = buf.u8()
@@ -457,6 +462,32 @@ object NbsParser {
                 layers.add(NbsLayerInfo(i, lname, locked, vol, stereo))
             }
 
+            val customInstruments = mutableListOf<CustomInstrumentInfo>()
+            if (isV2 && buf.remaining() >= 4) {
+                val customCount = buf.int.coerceIn(0, 240)
+                for (i in 0 until customCount) {
+                    if (buf.remaining() < 6) break
+                    val ciKey = buf.u8().coerceIn(0, 87)
+                    val ciPressKey = buf.u8() != 0
+                    val nlen = buf.short.toInt() and 0xFFFF
+                    if (nlen > buf.remaining()) break
+                    val ciName = if (nlen > 0) {
+                        val nb = ByteArray(nlen)
+                        buf.get(nb)
+                        String(nb, Charset.forName("UTF-8"))
+                    } else ""
+                    if (buf.remaining() < 2) break
+                    val flen = buf.short.toInt() and 0xFFFF
+                    if (flen > buf.remaining()) break
+                    val ciFile = if (flen > 0) {
+                        val fb = ByteArray(flen)
+                        buf.get(fb)
+                        String(fb, Charset.forName("UTF-8"))
+                    } else ""
+                    customInstruments.add(CustomInstrumentInfo(ciName, ciFile, ciKey, ciPressKey))
+                }
+            }
+
             val logList = if (repairLogRaw.isNotBlank()) repairLogRaw.lines() else emptyList()
             ParsedSequence(
                 title = title,
@@ -475,7 +506,7 @@ object NbsParser {
                 loopStartTick = loopStartTick,
                 notes = notes,
                 layers = layers,
-                customInstruments = emptyList(),
+                customInstruments = customInstruments,
                 usedFallbackRepair = usedFallback,
                 repairLog = logList
             )

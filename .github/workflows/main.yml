@@ -92,7 +92,15 @@ jobs:
         with:
           tool: cargo-ndk
 
-      - name: Build native Rust library (DSP + NBS parser + NCB1 codec)
+      - name: Run native Rust unit tests (DSP + NBS2 + NCB1)
+        working-directory: rust/notecraft-dsp
+        run: |
+          set -euo pipefail
+          rustc --version
+          cargo --version
+          cargo test
+
+      - name: Build native Rust library (DSP + NBS2 parser + NCB1 codec)
         working-directory: rust/notecraft-dsp
         run: |
           set -euo pipefail
@@ -135,6 +143,9 @@ jobs:
           echo "version_code=${VER_CODE:-0}" >> "$GITHUB_OUTPUT"
           echo "version_name=${VER_NAME:-0.0}" >> "$GITHUB_OUTPUT"
           chmod +x gradlew
+
+      - name: Run Kotlin unit tests (NBS2/NCB1 parity & DSP guards)
+        run: ./gradlew :app:testDebugUnitTest --stacktrace --no-daemon
 
       - name: Prepare & verify stable Debug Keystore
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
@@ -180,6 +191,28 @@ jobs:
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
         run: ./gradlew :app:assembleDebug --stacktrace --no-daemon
 
+      - name: Verify Debug APK signature (apksigner)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(ls -1 "$SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -n1)
+          APK_FILE=$(ls -1 app/build/outputs/apk/debug/*.apk | head -n1)
+          if [ -z "$APKSIGNER" ] || [ ! -s "$APK_FILE" ]; then
+            echo "::error::Missing apksigner or Debug APK for signature verification."
+            exit 1
+          fi
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_FILE")
+          echo "$CERT_OUT"
+          RAW_SHA=$(echo "$CERT_OUT" | grep -m1 "SHA-256 digest:" | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+          APK_SHA=$(echo "$RAW_SHA" | sed 's/../&:/g; s/:$//')
+          EXPECTED_KS_SHA="${{ steps.debug_ks.outputs.sha256 }}"
+          if [ "$APK_SHA" != "$EXPECTED_KS_SHA" ]; then
+            echo "::error::Built Debug APK SHA-256 ($APK_SHA) does not match keystore SHA-256 ($EXPECTED_KS_SHA)."
+            exit 1
+          fi
+          echo "apksigner verified Debug APK SHA-256: $APK_SHA"
+
       - name: Write Debug Build Summary
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_type == 'debug' }}
         run: |
@@ -188,8 +221,9 @@ jobs:
             echo "- **Application ID:** \`${{ steps.meta.outputs.app_id }}\`"
             echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (\`versionCode = ${{ steps.meta.outputs.version_code }}\`)"
             echo "- **Signing Key Source:** ${{ steps.debug_ks.outputs.source }}"
-            echo "- **Signing SHA-256:** \`${{ steps.debug_ks.outputs.sha256 }}\`"
-            echo "- **Rust Native Modules:** DSP + NBS Parser + NCB1 Codec (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)"
+            echo "- **Signing SHA-256 (apksigner verified):** \`${{ steps.debug_ks.outputs.sha256 }}\`"
+            echo "- **Rust Native Modules:** Protocol v2 JNI + DSP + NBS2/NBSR Parser + NCB1 Codec (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)"
+            echo "- **Checks Passed:** \`cargo test\`, \`:app:testDebugUnitTest\`, \`apksigner verify\`"
             echo "> Stable signature verified. Existing NoteCraft installs update cleanly without signature conflicts."
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -275,6 +309,28 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
         run: ./gradlew :app:assembleRelease --stacktrace --no-daemon
 
+      - name: Verify Release APK signature (apksigner)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          APKSIGNER=$(ls -1 "$SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -n1)
+          APK_FILE=$(ls -1 app/build/outputs/apk/release/*.apk | head -n1)
+          if [ -z "$APKSIGNER" ] || [ ! -s "$APK_FILE" ]; then
+            echo "::error::Missing apksigner or Release APK for signature verification."
+            exit 1
+          fi
+          CERT_OUT=$("$APKSIGNER" verify --print-certs "$APK_FILE")
+          echo "$CERT_OUT"
+          RAW_SHA=$(echo "$CERT_OUT" | grep -m1 "SHA-256 digest:" | awk '{print $NF}' | tr '[:lower:]' '[:upper:]')
+          APK_SHA=$(echo "$RAW_SHA" | sed 's/../&:/g; s/:$//')
+          EXPECTED_KS_SHA="${{ steps.release_ks.outputs.sha256 }}"
+          if [ "$APK_SHA" != "$EXPECTED_KS_SHA" ]; then
+            echo "::error::Built Release APK SHA-256 ($APK_SHA) does not match keystore SHA-256 ($EXPECTED_KS_SHA)."
+            exit 1
+          fi
+          echo "apksigner verified Release APK SHA-256: $APK_SHA"
+
       - name: Write Release Build Summary
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_type == 'release' }}
         run: |
@@ -283,8 +339,9 @@ jobs:
             echo "- **Application ID:** \`${{ steps.meta.outputs.app_id }}\`"
             echo "- **Version:** \`${{ steps.meta.outputs.version_name }}\` (\`versionCode = ${{ steps.meta.outputs.version_code }}\`)"
             echo "- **Signing Key Source:** ${{ steps.release_ks.outputs.source }}"
-            echo "- **Signing SHA-256:** \`${{ steps.release_ks.outputs.sha256 }}\`"
-            echo "- **Rust Native Modules:** DSP + NBS Parser + NCB1 Codec (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)"
+            echo "- **Signing SHA-256 (apksigner verified):** \`${{ steps.release_ks.outputs.sha256 }}\`"
+            echo "- **Rust Native Modules:** Protocol v2 JNI + DSP + NBS2/NBSR Parser + NCB1 Codec (\`arm64-v8a\`, \`armeabi-v7a\`, \`x86_64\`)"
+            echo "- **Checks Passed:** \`cargo test\`, \`:app:testDebugUnitTest\`, \`apksigner verify\`"
             echo "> To switch to a dedicated upload key later, set \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` in GitHub Secrets."
           } >> "$GITHUB_STEP_SUMMARY"
 

@@ -3,29 +3,54 @@ package com.example.audio
 import android.util.Log
 
 /**
- * JNI bridge to NoteCraft's native Rust DSP engine (`libnotecraft_dsp.so`).
+ * JNI bridge to NoteCraft's native Rust DSP, NBS2 parser, and NCB1 codec (`libnotecraft_dsp.so`).
  *
- * When built with GitHub Actions / cargo-ndk, all 44.1kHz stereo synthesis,
- * 5-band Double-precision biquad EQ, and soft-knee limiting execute in native Rust
- * with zero GC pauses. When running in environments without the compiled `.so`
- * (e.g. preview builds without NDK), [isAvailable] is `false` and the engine
- * falls back seamlessly to [AudioSynthesizer].
+ * Performs strict protocol-version verification, bounds checks, finite-float sanitization,
+ * and byte-size caps on the Kotlin side before crossing JNI, matching the Rust guards.
+ * Falls back seamlessly to Kotlin implementations when the `.so` is absent or outdated.
  */
 object NativeRustDsp {
     private const val TAG = "NativeRustDsp"
+    const val EXPECTED_PROTOCOL_VERSION = 2
+    const val MAX_NBS_BYTES = 16 * 1024 * 1024
+    const val MAX_NCB_PAYLOAD_BYTES = 128 * 1024 * 1024
+    const val MAX_NCB_ENVELOPE_BYTES = 16 + MAX_NCB_PAYLOAD_BYTES
+    const val MAX_RENDER_FRAMES = 16_384
 
-    val isAvailable: Boolean = runCatching {
+    val isLibraryLoaded: Boolean = runCatching {
         System.loadLibrary("notecraft_dsp")
-        Log.i(TAG, "Loaded native Rust DSP library (libnotecraft_dsp.so)")
+        Log.i(TAG, "Loaded native Rust library (libnotecraft_dsp.so)")
         true
     }.getOrElse { err ->
-        Log.i(TAG, "Rust DSP library not bundled (${err.javaClass.simpleName}); using Kotlin DSP fallback")
+        Log.i(TAG, "Rust library not bundled (${err.javaClass.simpleName}); using Kotlin fallback")
         false
     }
 
+    val protocolVersion: Int = if (isLibraryLoaded) {
+        runCatching { nativeGetProtocolVersion() }.getOrDefault(0)
+    } else {
+        0
+    }
+
+    val isAvailable: Boolean = isLibraryLoaded && protocolVersion == EXPECTED_PROTOCOL_VERSION
+
+    init {
+        if (isLibraryLoaded && !isAvailable) {
+            Log.w(
+                TAG,
+                "Rust protocol mismatch (got v$protocolVersion, expected v$EXPECTED_PROTOCOL_VERSION); using Kotlin fallback"
+            )
+        }
+    }
+
+    private fun sanitizeFloat(v: Float, fallback: Float, min: Float, max: Float): Float =
+        if (v.isFinite()) v.coerceIn(min, max) else fallback
+
     fun createEngine(sampleRate: Int, maxVoices: Int): Long {
         if (!isAvailable) return 0L
-        return runCatching { nativeCreateEngine(sampleRate, maxVoices) }.getOrDefault(0L)
+        val safeSr = sampleRate.coerceIn(8_000, 192_000)
+        val safeVoices = maxVoices.coerceIn(8, 128)
+        return runCatching { nativeCreateEngine(safeSr, safeVoices) }.getOrDefault(0L)
     }
 
     fun destroyEngine(handle: Long) {
@@ -40,11 +65,11 @@ object NativeRustDsp {
 
     fun updateEq(handle: Long, gainsDb: List<Float>) {
         if (handle == 0L || !isAvailable) return
-        val b0 = gainsDb.getOrElse(0) { 0f }
-        val b1 = gainsDb.getOrElse(1) { 0f }
-        val b2 = gainsDb.getOrElse(2) { 0f }
-        val b3 = gainsDb.getOrElse(3) { 0f }
-        val b4 = gainsDb.getOrElse(4) { 0f }
+        val b0 = sanitizeFloat(gainsDb.getOrElse(0) { 0f }, 0f, -12f, 12f)
+        val b1 = sanitizeFloat(gainsDb.getOrElse(1) { 0f }, 0f, -12f, 12f)
+        val b2 = sanitizeFloat(gainsDb.getOrElse(2) { 0f }, 0f, -12f, 12f)
+        val b3 = sanitizeFloat(gainsDb.getOrElse(3) { 0f }, 0f, -12f, 12f)
+        val b4 = sanitizeFloat(gainsDb.getOrElse(4) { 0f }, 0f, -12f, 12f)
         runCatching { nativeUpdateEq(handle, b0, b1, b2, b3, b4) }
     }
 
@@ -59,7 +84,14 @@ object NativeRustDsp {
         seed: Int
     ) {
         if (handle == 0L || !isAvailable) return
-        nativeTriggerNote(handle, instrumentId, key, frequency, panL, panR, if (synthMode) 1 else 0, seed)
+        val safeInst = instrumentId.coerceIn(0, 19)
+        val safeKey = key.coerceIn(-1, 87)
+        val safeFreq = sanitizeFloat(frequency, 370f, 20f, 16_000f)
+        val safePanL = sanitizeFloat(panL, 0f, 0f, 2f)
+        val safePanR = sanitizeFloat(panR, 0f, 0f, 2f)
+        runCatching {
+            nativeTriggerNote(handle, safeInst, safeKey, safeFreq, safePanL, safePanR, if (synthMode) 1 else 0, seed)
+        }
     }
 
     fun renderChunk(
@@ -69,8 +101,11 @@ object NativeRustDsp {
         eqEnabled: Boolean,
         duckGain: Float
     ): Int {
-        if (handle == 0L || !isAvailable) return 0
-        return nativeRenderChunk(handle, outPcm, frames, eqEnabled, duckGain)
+        if (handle == 0L || !isAvailable || frames <= 0) return 0
+        val safeFrames = frames.coerceAtMost(MAX_RENDER_FRAMES).coerceAtMost(outPcm.size / 2)
+        if (safeFrames <= 0) return 0
+        val safeDuck = sanitizeFloat(duckGain, 1f, 0f, 1f)
+        return runCatching { nativeRenderChunk(handle, outPcm, safeFrames, eqEnabled, safeDuck) }.getOrDefault(0)
     }
 
     fun readVisualizerFrame(
@@ -81,24 +116,26 @@ object NativeRustDsp {
         outMeta: FloatArray
     ): Boolean {
         if (handle == 0L || !isAvailable) return false
-        return nativeGetVisualizerFrame(handle, outBars, outWave, outBlocks, outMeta) == 1
+        if (outBars.size < 24 || outWave.size < 48 || outBlocks.size < 8 || outMeta.size < 2) return false
+        return runCatching { nativeGetVisualizerFrame(handle, outBars, outWave, outBlocks, outMeta) == 1 }
+            .getOrDefault(false)
     }
 
-    /** Parses `.nbs` binary bytes inside native Rust, returning packed `NBSR` packet or null. */
+    /** Parses `.nbs` binary bytes inside native Rust, returning packed `NBS2` packet or null. */
     fun parseNbsPacket(bytes: ByteArray): ByteArray? {
-        if (!isAvailable || bytes.size < 6) return null
+        if (!isAvailable || bytes.size < 6 || bytes.size > MAX_NBS_BYTES) return null
         return runCatching { nativeParseNbs(bytes) }.getOrNull()
     }
 
-    /** Computes IEEE 802.3 CRC-32 in native Rust (returns -1 if unavailable). */
+    /** Computes IEEE 802.3 CRC-32 in native Rust (returns -1 if unavailable or oversized). */
     fun crc32(data: ByteArray): Long {
-        if (!isAvailable) return -1L
+        if (!isAvailable || data.size > MAX_NCB_PAYLOAD_BYTES) return -1L
         return runCatching { nativeCrc32(data) }.getOrDefault(-1L)
     }
 
     /** Wraps ZIP payload bytes into a CRC-protected `NCB1` envelope in native Rust. */
     fun wrapNcbEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray? {
-        if (!isAvailable) return null
+        if (!isAvailable || payload.size > MAX_NCB_PAYLOAD_BYTES) return null
         return runCatching { nativeWrapNcb(payload, includesAudio) }.getOrNull()
     }
 
@@ -107,10 +144,11 @@ object NativeRustDsp {
      * Returns positive header offset (bit 30 set if includesAudio), negative error code, or `null` if Rust unavailable.
      */
     fun verifyNcbEnvelope(ncbBytes: ByteArray): Int? {
-        if (!isAvailable) return null
+        if (!isAvailable || ncbBytes.size > MAX_NCB_ENVELOPE_BYTES) return null
         return runCatching { nativeVerifyNcb(ncbBytes) }.getOrNull()
     }
 
+    @JvmStatic private external fun nativeGetProtocolVersion(): Int
     @JvmStatic private external fun nativeCreateEngine(sampleRate: Int, maxVoices: Int): Long
     @JvmStatic private external fun nativeDestroyEngine(handle: Long)
     @JvmStatic private external fun nativeReset(handle: Long)
