@@ -44,8 +44,8 @@ NoteCraft is a music player can actually play the [Note Block Studio](noteblock.
 |Theme|
 |-:|
 |Material Design 3 simple (default)|
-|Material Design 3 Expressive|
-|Frost Glass (Work on Developer)|
+|Material Design 3 Expressive (75%)|
+|Frost Glass (Work on Developer (87%))|
 
 >Theme included Dark and Light
 
