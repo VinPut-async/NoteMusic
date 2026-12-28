@@ -18,6 +18,11 @@ on:
         options:
           - debug
           - release
+      allow_ephemeral_key:
+        description: "Allow temporary signing key if no persistent keystore/secret exists (breaks in-place updates)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -169,6 +174,7 @@ jobs:
         id: debug_ks
         env:
           SECRET_DEBUG_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_key || false }}
         run: |
           set -euo pipefail
           REQUIRE_PINNED=true
@@ -178,14 +184,31 @@ jobs:
             KS_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
             REQUIRE_PINNED=false
           elif [ -s debug.keystore.base64 ]; then
-            echo "Decoding persistent debug.keystore.base64 from repository..."
+            echo "Decoding persistent debug.keystore.base64 from repository root..."
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
             KS_SOURCE="Repository (debug.keystore.base64)"
+          elif [ -s app/debug.keystore.base64 ]; then
+            echo "Decoding persistent app/debug.keystore.base64..."
+            tr -d '\r\n ' < app/debug.keystore.base64 | base64 -d > debug.keystore
+            KS_SOURCE="Repository (app/debug.keystore.base64)"
           elif [ -s debug.keystore ]; then
             echo "Using existing repository debug.keystore..."
             KS_SOURCE="Repository (debug.keystore)"
+          elif [ "$ALLOW_EPHEMERAL" = "true" ]; then
+            echo "::warning::Generating temporary ephemeral debug keystore (allow_ephemeral_key=true). Uninstall older NoteCraft builds if signature differs."
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            KS_SOURCE="Ephemeral temporary key (updates incompatible)"
+            REQUIRE_PINNED=false
           else
-            echo "::error::Missing persistent debug.keystore.base64 and DEBUG_KEYSTORE_BASE64 secret. Refusing to generate a random key that would break app updates."
+            echo "::error::No persistent keystore found (checked secrets.DEBUG_KEYSTORE_BASE64, debug.keystore.base64, app/debug.keystore.base64, debug.keystore). Push debug.keystore.base64 to your repo, add DEBUG_KEYSTORE_BASE64 in GitHub Secrets, or re-run workflow_dispatch with allow_ephemeral_key=true."
             exit 1
           fi
 
@@ -268,6 +291,7 @@ jobs:
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           SECRET_DEBUG_KS_B64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          ALLOW_EPHEMERAL: ${{ inputs.allow_ephemeral_key || false }}
         run: |
           set -euo pipefail
           OUT_KS="$RUNNER_TEMP/my-upload-key.jks"
@@ -281,7 +305,7 @@ jobs:
             USE_KEY_PASS="$SECRET_KEY_PASSWORD"
             KS_SOURCE="GitHub Secrets (KEYSTORE_BASE64)"
           else
-            echo "::notice::KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD not set. Reusing pinned stable signature so release APKs install over existing NoteCraft builds without conflicts."
+            echo "::notice::KEYSTORE_BASE64 / STORE_PASSWORD / KEY_PASSWORD not set. Falling back to persistent keystore so release APKs install over existing NoteCraft builds without conflicts."
             if [ -n "$SECRET_DEBUG_KS_B64" ]; then
               printf '%s' "$SECRET_DEBUG_KS_B64" | tr -d '\r\n ' | base64 -d > "$OUT_KS"
               KS_SOURCE="GitHub Secret (DEBUG_KEYSTORE_BASE64)"
@@ -289,12 +313,28 @@ jobs:
               tr -d '\r\n ' < debug.keystore.base64 | base64 -d > "$OUT_KS"
               KS_SOURCE="Repository pinned (debug.keystore.base64)"
               REQUIRE_PINNED=true
+            elif [ -s app/debug.keystore.base64 ]; then
+              tr -d '\r\n ' < app/debug.keystore.base64 | base64 -d > "$OUT_KS"
+              KS_SOURCE="Repository pinned (app/debug.keystore.base64)"
+              REQUIRE_PINNED=true
             elif [ -s debug.keystore ]; then
               cp debug.keystore "$OUT_KS"
               KS_SOURCE="Repository pinned (debug.keystore)"
               REQUIRE_PINNED=true
+            elif [ "$ALLOW_EPHEMERAL" = "true" ]; then
+              echo "::warning::Generating temporary ephemeral release keystore (allow_ephemeral_key=true). Uninstall older NoteCraft builds if signature differs."
+              keytool -genkeypair -v \
+                -keystore "$OUT_KS" \
+                -storepass android \
+                -alias upload \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=NoteCraft Ephemeral,O=NoteCraft,C=US"
+              KS_SOURCE="Ephemeral temporary key (updates incompatible)"
             else
-              echo "::error::No persistent keystore found. Refusing to generate a random key that would conflict with existing installs."
+              echo "::error::No persistent keystore found (checked secrets.KEYSTORE_BASE64/STORE_PASSWORD/KEY_PASSWORD, secrets.DEBUG_KEYSTORE_BASE64, debug.keystore.base64, app/debug.keystore.base64, debug.keystore). Push debug.keystore.base64 to your repo, add the keystore secrets in GitHub Settings, or re-run workflow_dispatch with allow_ephemeral_key=true."
               exit 1
             fi
 
