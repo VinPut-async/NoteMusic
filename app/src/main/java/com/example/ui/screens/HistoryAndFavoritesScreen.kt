@@ -48,6 +48,8 @@ import com.example.data.PlayHistoryEntity
 import com.example.data.TrackEntity
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassOrbButton
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.theme.LocalNoteCraftStyle
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -102,8 +104,19 @@ fun HistoryAndFavoritesScreen(
                 )
             }
             if (selectedTab == 0 && history.isNotEmpty()) {
-                IconButton(onClick = onClearHistory, modifier = Modifier.testTag("clear_history_button")) {
-                    Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear history", tint = style.subtleText)
+                if (style.isLiquidGlass) {
+                    LiquidGlassOrbButton(
+                        onClick = onClearHistory,
+                        icon = Icons.Rounded.DeleteSweep,
+                        contentDescription = "Clear history",
+                        variant = LiquidGlassVariant.PRISM,
+                        tint = style.subtleText,
+                        modifier = Modifier.testTag("clear_history_button")
+                    )
+                } else {
+                    IconButton(onClick = onClearHistory, modifier = Modifier.testTag("clear_history_button")) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = "Clear history", tint = style.subtleText)
+                    }
                 }
             }
         }

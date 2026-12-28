@@ -163,25 +163,34 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         // Sync foreground notification ONLY when track, play state, or engine mode changes (zero overhead!)
         viewModelScope.launch {
             var hasEverPlayed = false
+            data class NotifKey(
+                val playing: Boolean,
+                val dur: Long,
+                val mode: SoundEngineMode,
+                val speed: Float
+            )
             combine(
                 _uiState.map { it.currentTrack }.distinctUntilChanged(),
-                engine.state.map { Triple(it.isPlaying, it.durationMs, it.soundMode) }.distinctUntilChanged()
-            ) { track, (playing, dur, mode) ->
-                if (playing) hasEverPlayed = true
-                if (track == null || (!hasEverPlayed && !playing)) {
+                engine.state.map {
+                    NotifKey(it.isPlaying, it.durationMs, it.soundMode, it.speedMultiplier)
+                }.distinctUntilChanged()
+            ) { track, key ->
+                if (key.playing) hasEverPlayed = true
+                if (track == null || (!hasEverPlayed && !key.playing)) {
                     null
                 } else {
                     val fmtTag = if (track.format == AudioFileFormat.NBS.name || track.format == AudioFileFormat.MIDI.name) {
-                        mode.label
+                        key.mode.label
                     } else {
                         track.format
                     }
                     MediaNotificationSnapshot(
                         title = track.title,
                         subtitle = "${track.author} · $fmtTag",
-                        isPlaying = playing,
+                        isPlaying = key.playing,
                         positionMs = engine.state.value.positionMs,
-                        durationMs = if (dur > 0L) dur else track.durationMs
+                        durationMs = if (key.dur > 0L) key.dur else track.durationMs,
+                        speedMultiplier = key.speed
                     )
                 }
             }.distinctUntilChanged().collect { snap ->
@@ -295,7 +304,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(currentTrack = track, currentSequence = null) }
         val fmt = runCatching { AudioFileFormat.valueOf(track.format) }.getOrDefault(AudioFileFormat.NBS)
         if (fmt == AudioFileFormat.NBS || fmt == AudioFileFormat.MIDI) {
-            val seq = libraryRepo.loadSequenceForTrack(track)
+            val seq = libraryRepo.loadSequenceForTrack(track, allowFallbackRepair = settings.value.autoFallbackRepair)
             if (seq != null) {
                 _uiState.update { it.copy(currentSequence = seq) }
                 engine.loadSequence(seq, autoPlay = autoPlay)
@@ -415,7 +424,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
         when (_uiState.value.repeatMode) {
-            RepeatMode.ONE -> loadTrack(current, autoPlay = true, recordToHistory = true)
+            RepeatMode.ONE -> Unit
             RepeatMode.ALL -> skipNext()
             RepeatMode.OFF -> {
                 val list = tracks.value
@@ -498,8 +507,10 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     fun toggleFavorite(track: TrackEntity) {
         viewModelScope.launch {
             libraryRepo.toggleFavorite(track)
-            if (_uiState.value.currentTrack?.id == track.id) {
-                _uiState.update { it.copy(currentTrack = track.copy(isFavorite = !track.isFavorite)) }
+            _uiState.update { state ->
+                if (state.currentTrack?.id == track.id) {
+                    state.copy(currentTrack = state.currentTrack.copy(isFavorite = !track.isFavorite))
+                } else state
             }
         }
     }
@@ -514,25 +525,29 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     fun assignAlbum(track: TrackEntity, albumName: String) {
         viewModelScope.launch {
             libraryRepo.assignAlbum(track.id, albumName)
-            if (_uiState.value.currentTrack?.id == track.id) {
-                _uiState.update { it.copy(currentTrack = track.copy(album = albumName)) }
+            _uiState.update { state ->
+                val updated = if (state.currentTrack?.id == track.id) {
+                    state.currentTrack.copy(album = albumName)
+                } else state.currentTrack
+                state.copy(currentTrack = updated, statusMessage = "Added to \"$albumName\".")
             }
-            _uiState.update { it.copy(statusMessage = "Added to \"$albumName\".") }
         }
     }
 
     fun setTrackAlbums(track: TrackEntity, albumNames: Set<String>) {
         viewModelScope.launch {
             val primary = libraryRepo.setTrackAlbums(track.id, albumNames)
-            if (_uiState.value.currentTrack?.id == track.id) {
-                _uiState.update { it.copy(currentTrack = track.copy(album = primary)) }
-            }
             val msg = if (albumNames.isEmpty()) {
                 "Removed \"${track.title}\" from albums."
             } else {
                 "Saved \"${track.title}\" to ${albumNames.size} album(s)."
             }
-            _uiState.update { it.copy(statusMessage = msg) }
+            _uiState.update { state ->
+                val updated = if (state.currentTrack?.id == track.id) {
+                    state.currentTrack.copy(album = primary)
+                } else state.currentTrack
+                state.copy(currentTrack = updated, statusMessage = msg)
+            }
         }
     }
 
@@ -545,7 +560,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteTrack(track: TrackEntity) {
         viewModelScope.launch {
             if (_uiState.value.currentTrack?.id == track.id) {
-                engine.stopAndRelease()
+                engine.stopPlayback()
                 _uiState.update { it.copy(currentTrack = null, currentSequence = null, isNowPlayingOpen = false) }
             }
             _uiState.update { state -> state.copy(queue = state.queue.filterNot { it.id == track.id }) }
@@ -571,7 +586,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                 indeterminate = true,
                 isUpload = true
             )
-            val result = libraryRepo.importFromUri(uri)
+            val result = libraryRepo.importFromUri(uri, allowFallbackRepair = settings.value.autoFallbackRepair)
             result.onSuccess { track ->
                 val note = if (track.usedFallbackRepair) " (fallback repaired)" else ""
                 _uiState.update { it.copy(statusMessage = "Imported \"${track.title}\"$note") }
@@ -609,7 +624,7 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                     indeterminate = false,
                     isUpload = true
                 )
-                libraryRepo.importFromUri(uri).onSuccess {
+                libraryRepo.importFromUri(uri, allowFallbackRepair = settings.value.autoFallbackRepair).onSuccess {
                     importedCount++
                     lastTrack = it
                 }
@@ -740,7 +755,8 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                         bytes = bytes,
                         fileName = if (fileName.endsWith(".nbs", true)) fileName else "${song.title}.nbs",
                         album = "Note Block World",
-                        sourceUrl = song.webUrl
+                        sourceUrl = song.webUrl,
+                        allowFallbackRepair = settings.value.autoFallbackRepair
                     ).onSuccess { track ->
                         _uiState.update { it.copy(statusMessage = "Downloaded \"${track.title}\" from noteblock.world") }
                         transferNotifications.showComplete(
@@ -788,7 +804,8 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
                         bytes = bytes,
                         fileName = name,
                         album = "Note Block World",
-                        sourceUrl = url
+                        sourceUrl = url,
+                        allowFallbackRepair = settings.value.autoFallbackRepair
                     ).onSuccess { track ->
                         _uiState.update { it.copy(statusMessage = "Added \"${track.title}\" to library!") }
                         transferNotifications.showComplete(
@@ -835,9 +852,23 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
             isUpload = true
         )
         runCatching {
-            val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: error("Cannot read font file.")
-            if (bytes.size < 16 || bytes.size > 16 * 1024 * 1024) {
+            val maxFontBytes = 16 * 1024 * 1024
+            val bytes = ctx.contentResolver.openInputStream(uri)?.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxFontBytes) {
+                        error("Font file size must be between 16 bytes and 16 MB.")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } ?: error("Cannot read font file.")
+            if (bytes.size < 16) {
                 error("Font file size must be between 16 bytes and 16 MB.")
             }
             // Validate OpenType / TrueType magic header bytes
@@ -979,13 +1010,37 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
         // Copy photo safely into app-private files so URI always remains readable without broad storage perms
         runCatching {
             val ctx = getApplication<Application>()
+            val maxWallpaperBytes = 24L * 1024L * 1024L
             val dest = File(ctx.filesDir, "custom_wallpaper.jpg")
-            ctx.contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+            val temp = File(ctx.filesDir, "custom_wallpaper.tmp")
+            try {
+                ctx.contentResolver.openInputStream(uri)?.use { input ->
+                    temp.outputStream().use { output ->
+                        val buf = ByteArray(32 * 1024)
+                        var total = 0L
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            total += read
+                            if (total > maxWallpaperBytes) {
+                                error("Wallpaper exceeds 24 MB safety limit.")
+                            }
+                            output.write(buf, 0, read)
+                        }
+                    }
+                } ?: error("Cannot read selected image.")
+                if (temp.length() == 0L) error("Selected image is empty.")
+                if (!temp.renameTo(dest)) {
+                    temp.copyTo(dest, overwrite = true)
+                    temp.delete()
+                }
+                settingsRepo.setCustomWallpaperUri(Uri.fromFile(dest).toString())
+            } catch (e: Throwable) {
+                temp.delete()
+                throw e
             }
-            settingsRepo.setCustomWallpaperUri(Uri.fromFile(dest).toString())
-        }.onFailure {
-            _uiState.update { it.copy(statusMessage = "Could not load wallpaper image.") }
+        }.onFailure { err ->
+            _uiState.update { it.copy(statusMessage = err.message ?: "Could not load wallpaper image.") }
         }
     }
     fun setFrostBlur(dp: Float) = viewModelScope.launch { settingsRepo.setFrostBlur(dp) }
@@ -996,6 +1051,8 @@ class NoteCraftViewModel(application: Application) : AndroidViewModel(applicatio
 
     override fun onCleared() {
         networkMonitor.release()
+        discordPresence.release()
+        worldRepo.release()
         PlaybackServiceBridge.onPlayPause = null
         PlaybackServiceBridge.onNext = null
         PlaybackServiceBridge.onPrevious = null

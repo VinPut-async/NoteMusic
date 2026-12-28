@@ -461,10 +461,23 @@ fun MiniPlayerBar(
         modifier = modifier
             .fillMaxWidth()
             .graphicsLayer { translationX = dragOffsetX * 0.45f }
-            .clip(RoundedCornerShape(20.dp))
-            .background(style.glassSurfaceStrong)
-            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.50f)
-            .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(20.dp))
+            .then(
+                if (style.isLiquidGlass) {
+                    Modifier.liquidGlassSurface(
+                        style = style,
+                        shape = RoundedCornerShape(24.dp),
+                        variant = LiquidGlassVariant.PRISM,
+                        cornerRadius = 24.dp,
+                        veilColor = style.glassSurfaceStrong
+                    )
+                } else {
+                    Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(style.glassSurfaceStrong)
+                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.50f)
+                        .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(20.dp))
+                }
+            )
             .pointerInput(onExpand, onTogglePlay) {
                 detectTapGestures(
                     onTap = { onExpand() },

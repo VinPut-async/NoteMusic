@@ -55,19 +55,21 @@ class NoteBlockWorldRepository {
                 combined.contains("token", ignoreCase = true) ||
                 combined.contains("sb-", ignoreCase = true) ||
                 combined.contains("next-auth", ignoreCase = true) ||
-                combined.contains("connect.sid", ignoreCase = true) ||
-                rootCookie.split(";").any { it.trim().contains("=") && it.trim().substringBefore("=").length >= 3 }
+                combined.contains("connect.sid", ignoreCase = true)
         }.getOrDefault(false)
     }
 
     fun clearSessionCookies() {
         runCatching {
             val cm = CookieManager.getInstance()
-            val existing = cm.getCookie("https://noteblock.world").orEmpty()
-            existing.split(";").forEach { part ->
-                val key = part.substringBefore("=").trim()
-                if (key.isNotEmpty()) {
-                    cm.setCookie("https://noteblock.world", "$key=; Max-Age=0; Path=/")
+            val origins = listOf("https://noteblock.world", "https://api.noteblock.world")
+            for (origin in origins) {
+                val existing = cm.getCookie(origin).orEmpty()
+                existing.split(";").forEach { part ->
+                    val key = part.substringBefore("=").trim()
+                    if (key.isNotEmpty()) {
+                        cm.setCookie(origin, "$key=; Max-Age=0; Path=/")
+                    }
                 }
             }
             cm.flush()
@@ -115,7 +117,7 @@ class NoteBlockWorldRepository {
             runCatching {
                 val builder = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.1")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.2")
                     .header("Accept", "application/json")
                     .header("Referer", "https://noteblock.world/")
                 cookieHeaderFor(url)?.let { builder.header("Cookie", it) }
@@ -158,7 +160,7 @@ class NoteBlockWorldRepository {
             runCatching {
                 val builder = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.1")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.2")
                     .header("Accept", "text/html,application/xhtml+xml")
                     .header("Referer", "https://noteblock.world/")
                 cookieHeaderFor(url)?.let { builder.header("Cookie", it) }
@@ -212,16 +214,33 @@ class NoteBlockWorldRepository {
             }
             val builder = Request.Builder()
                 .url(cleanUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.1")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) NoteCraft/1.2")
                 .header("Referer", "https://noteblock.world/")
             cookieHeaderFor(cleanUrl)?.let { builder.header("Cookie", it) }
 
             client.newCall(builder.build()).execute().use { resp ->
                 if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
-                val bytes = resp.body?.bytes() ?: error("Empty response body")
                 if (contentType.contains("text/html")) {
                     error("This link requires signing in or opening the song page in Live Browser.")
+                }
+                val body = resp.body ?: error("Empty response body")
+                val maxDownloadBytes = 24 * 1024 * 1024
+                if (body.contentLength() > maxDownloadBytes.toLong()) {
+                    error("File exceeds 24 MB safety limit.")
+                }
+                val bytes = body.byteStream().use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        total += read
+                        if (total > maxDownloadBytes) error("File exceeds 24 MB safety limit.")
+                        out.write(buf, 0, read)
+                    }
+                    out.toByteArray()
                 }
                 val cd = resp.header("Content-Disposition")
                 val cdName = cd?.let {
@@ -337,5 +356,10 @@ class NoteBlockWorldRepository {
                 ?: return emptyList()
             parseSongsJson(arr.toString())
         }.getOrDefault(emptyList())
+    }
+
+    fun release() {
+        runCatching { client.dispatcher.cancelAll() }
+        runCatching { client.connectionPool.evictAll() }
     }
 }

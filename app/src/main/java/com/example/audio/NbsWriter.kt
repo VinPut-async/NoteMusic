@@ -36,14 +36,18 @@ object NbsWriter {
         }
 
         val maxLayer = sequence.notes.maxOfOrNull { it.layer }?.plus(1) ?: 1
-        val height = maxOf(sequence.layerCount, maxLayer).coerceAtLeast(1)
+        val maxLayerInfo = sequence.layers.maxOfOrNull { it.index }?.plus(1) ?: 1
+        val height = maxOf(sequence.layerCount, maxLayer, maxLayerInfo).coerceAtLeast(1)
         val length = maxOf(sequence.lengthTicks, sequence.notes.maxOfOrNull { it.tick } ?: 0)
         val tempoInt = (sequence.tempoTps * 100f).toInt().coerceIn(25, 10000)
+        val usesV6Instruments = sequence.notes.any { it.instrument >= 16 }
+        val outputVersion = if (usesV6Instruments) 6 else 5
+        val vanillaInstCount = if (usesV6Instruments) 20 else 16
 
-        // Header (OpenNBS v5)
+        // Header (OpenNBS v5 by default; v6 automatically when trumpet/v6 instruments are present)
         writeU16(0) // new format marker
-        writeU8(5)  // NBS version 5
-        writeU8(16) // vanilla instrument count for v5 compatibility
+        writeU8(outputVersion)
+        writeU8(vanillaInstCount)
         writeU16(length)
         writeU16(height)
         writeString(sequence.title)
@@ -81,27 +85,35 @@ object NbsWriter {
                 val layerJump = (note.layer - prevLayer).coerceAtLeast(1)
                 writeU16(layerJump)
                 prevLayer += layerJump
-                writeU8(note.instrument.coerceIn(0, 15))
+                writeU8(note.instrument.coerceIn(0, vanillaInstCount - 1))
                 writeU8(note.key.coerceIn(0, 87))
                 writeU8(note.velocity.coerceIn(0, 100))
                 writeU8(note.panning.coerceIn(0, 200))
-                writeI16(note.pitch.coerceIn(-1200, 1200))
+                writeI16(note.pitch.coerceIn(-2400, 2400))
             }
             writeU16(0) // end of tick
         }
         writeU16(0) // end of notes
 
-        // Layers section
+        // Layers section (indexed by explicit layer.index so sparse MIDI layers stay aligned)
+        val layersByIndex = sequence.layers.associateBy { it.index }
         for (i in 0 until height) {
-            val layer = sequence.layers.getOrNull(i)
+            val layer = layersByIndex[i]
             writeString(layer?.name ?: "Layer ${i + 1}")
             writeU8(if (layer?.locked == true) 1 else 0)
             writeU8((layer?.volume ?: 100).coerceIn(0, 100))
             writeU8((layer?.stereo ?: 100).coerceIn(0, 200))
         }
 
-        // Custom instruments count (0 for universal compatibility)
-        writeU8(0)
+        // Custom instruments section (capped at 240 per OpenNBS spec)
+        val customInsts = sequence.customInstruments.take(240)
+        writeU8(customInsts.size)
+        for (ci in customInsts) {
+            writeString(ci.name)
+            writeString(ci.fileName)
+            writeU8(ci.key.coerceIn(0, 87))
+            writeU8(if (ci.pressKey) 1 else 0)
+        }
         return out.toByteArray()
     }
 }

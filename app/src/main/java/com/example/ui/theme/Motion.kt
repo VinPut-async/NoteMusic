@@ -23,6 +23,8 @@ import com.example.data.MotionStyle
 private val FruitEasing = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 private val HyperEasing = CubicBezierEasing(0.18f, 0.9f, 0.25f, 1.0f)
 private val ExpressiveEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+private val LiquidEasing = CubicBezierEasing(0.22f, 1.25f, 0.36f, 1.0f)
+val LiquidSpringSpec: FiniteAnimationSpec<Float> = spring(dampingRatio = 0.70f, stiffness = 340f)
 
 fun tabSpringSpec(style: MotionStyle): FiniteAnimationSpec<Float> = when (style) {
     MotionStyle.BOUNCE -> spring(dampingRatio = 0.48f, stiffness = Spring.StiffnessMediumLow)
@@ -30,6 +32,7 @@ fun tabSpringSpec(style: MotionStyle): FiniteAnimationSpec<Float> = when (style)
     MotionStyle.HYPER_QUICK -> spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessHigh)
     MotionStyle.SLIDE -> tween(durationMillis = 220, easing = HyperEasing)
     MotionStyle.GOOGLE_EXPRESSIVE -> spring(dampingRatio = 0.68f, stiffness = 420f)
+    MotionStyle.LIQUID_SPRING -> LiquidSpringSpec
 }
 
 fun offsetSpringSpec(style: MotionStyle): FiniteAnimationSpec<IntOffset> = when (style) {
@@ -38,6 +41,7 @@ fun offsetSpringSpec(style: MotionStyle): FiniteAnimationSpec<IntOffset> = when 
     MotionStyle.HYPER_QUICK -> tween(durationMillis = 190, easing = HyperEasing)
     MotionStyle.SLIDE -> tween(durationMillis = 240, easing = FruitEasing)
     MotionStyle.GOOGLE_EXPRESSIVE -> spring(dampingRatio = 0.72f, stiffness = 380f)
+    MotionStyle.LIQUID_SPRING -> spring(dampingRatio = 0.70f, stiffness = 340f)
 }
 
 fun screenContentTransform(style: MotionStyle, forward: Boolean): ContentTransform {
@@ -89,6 +93,17 @@ fun screenContentTransform(style: MotionStyle, forward: Boolean): ContentTransfo
                 animationSpec = tween(140)
             ))
         }
+        MotionStyle.LIQUID_SPRING -> {
+            (fadeIn(tween(240, easing = LiquidEasing)) + scaleIn(
+                initialScale = 0.93f,
+                animationSpec = spring(dampingRatio = 0.70f, stiffness = 340f)
+            ) + slideInHorizontally(
+                animationSpec = spring(dampingRatio = 0.74f, stiffness = 340f)
+            ) { dir * (it / 7) }) togetherWith (fadeOut(tween(160)) + scaleOut(
+                targetScale = 0.975f,
+                animationSpec = tween(180)
+            ))
+        }
     }
 }
 
@@ -108,6 +123,9 @@ fun nowPlayingEnter(style: MotionStyle): EnterTransition = when (style) {
     MotionStyle.GOOGLE_EXPRESSIVE -> slideInVertically(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 390f)
     ) { it } + scaleIn(initialScale = 0.96f, animationSpec = tween(260, easing = ExpressiveEasing)) + fadeIn(tween(200))
+    MotionStyle.LIQUID_SPRING -> slideInVertically(
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = 340f)
+    ) { it } + scaleIn(initialScale = 0.94f, animationSpec = tween(300, easing = LiquidEasing)) + fadeIn(tween(200))
 }
 
 fun nowPlayingExit(style: MotionStyle): ExitTransition = when (style) {
@@ -126,4 +144,7 @@ fun nowPlayingExit(style: MotionStyle): ExitTransition = when (style) {
     MotionStyle.GOOGLE_EXPRESSIVE -> slideOutVertically(
         animationSpec = tween(220, easing = ExpressiveEasing)
     ) { it } + fadeOut(tween(160))
+    MotionStyle.LIQUID_SPRING -> slideOutVertically(
+        animationSpec = tween(240, easing = FruitEasing)
+    ) { it } + scaleOut(targetScale = 0.96f, animationSpec = tween(200)) + fadeOut(tween(180))
 }

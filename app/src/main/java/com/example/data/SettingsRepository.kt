@@ -16,7 +16,8 @@ private val Context.dataStore by preferencesDataStore(name = "notecraft_settings
 enum class ThemeStyle(val label: String) {
     MATERIAL3("Material 3"),
     MATERIAL3_EXPRESSIVE("M3 Expressive"),
-    FROST_GLASS("Frost Glass")
+    FROST_GLASS("Frost Glass"),
+    LIQUID_GLASS("Liquid Glass")
 }
 
 enum class ThemeMode(val label: String) {
@@ -29,7 +30,8 @@ enum class MotionStyle(val label: String, val subtitle: String) {
     BOUNCE("Bounce", "Playful elastic pop"),
     FRUIT_IOS("Like Fruit (iOS)", "Silky fluid glide"),
     HYPER_QUICK("Quick (HyperOS)", "Snappy instant snap"),
-    SLIDE("Slide", "Crisp horizontal slide")
+    SLIDE("Slide", "Crisp horizontal slide"),
+    LIQUID_SPRING("Liquid Glass", "Optical spring stretch")
 }
 
 enum class AccentPalette(val label: String, val primaryHex: Long, val secondaryHex: Long) {
@@ -38,7 +40,8 @@ enum class AccentPalette(val label: String, val primaryHex: Long, val secondaryH
     DIAMOND("Diamond", 0xFF06B6D4, 0xFF38BDF8),
     GOLD("Gold", 0xFFF59E0B, 0xFFFBBF24),
     REDSTONE("Redstone", 0xFFF43F5E, 0xFFFB7185),
-    LAPIS("Lapis", 0xFF3B82F6, 0xFF60A5FA)
+    LAPIS("Lapis", 0xFF3B82F6, 0xFF60A5FA),
+    CRIMSON("Crimson", 0xFFC82B52, 0xFFE15678)
 }
 
 enum class AppFontChoice(val label: String, val subtitle: String) {

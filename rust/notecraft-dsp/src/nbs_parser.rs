@@ -197,9 +197,13 @@ fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
     let raw_tempo = if cur.remaining() >= 2 { cur.u16() as u32 } else { 1000 };
     let tempo_x100 = if (25..=10000).contains(&raw_tempo) {
         raw_tempo
+    } else if (1..=24).contains(&raw_tempo) {
+        used_fallback = true;
+        log.push(format!("Unusual tempo value ({raw_tempo}); normalized to 10.0 TPS."));
+        1000
     } else {
         used_fallback = true;
-        log.push(format!("Normalized tempo ({raw_tempo}) to 10.0 TPS."));
+        log.push(format!("Out-of-range tempo ({raw_tempo}); fell back to 10.0 TPS."));
         1000
     };
 
@@ -287,7 +291,13 @@ fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
     }
 
     if song_length == 0 || max_tick > song_length {
-        song_length = max_tick;
+        if max_tick > 0 {
+            song_length = max_tick;
+            if nbs_version >= 3 {
+                used_fallback = true;
+                log.push(format!("Recalculated song length from parsed notes ({song_length} ticks)."));
+            }
+        }
     }
 
     let mut layers = Vec::new();
@@ -298,6 +308,8 @@ fn parse_core(bytes: &[u8]) -> Option<ParsedNbs> {
         }
         let name_len = cur.peek_i32();
         if name_len < 0 || name_len > 256 || cur.remaining() < 4 + (name_len as usize) {
+            used_fallback = true;
+            log.push(format!("Layer metadata ended early at layer {i}; using remaining notes cleanly."));
             break;
         }
         let raw_name = cur.read_str_exact(name_len as usize);
@@ -409,18 +421,26 @@ pub fn parse_nbs_to_packet(bytes: &[u8]) -> Option<Vec<u8>> {
     if best.as_ref().map(|p| p.notes.is_empty()).unwrap_or(true) {
         let mut patched = bytes.to_vec();
         let mut best_score = 0usize;
-        for ver in [5u8, 4, 3, 2, 1, 6] {
-            patched[0] = 0;
-            patched[1] = 0;
-            patched[2] = ver;
-            if let Some(mut candidate) = parse_core(&patched) {
+        for ver in [5u8, 4, 3, 2, 1, 0, 6] {
+            let candidate_slice: Vec<u8> = if ver == 0 {
+                // Classic v0 header layout uses original bytes without OpenNBS 0x0000 marker
+                bytes.to_vec()
+            } else {
+                patched[0] = 0;
+                patched[1] = 0;
+                patched[2] = ver;
+                patched.clone()
+            };
+            if let Some(mut candidate) = parse_core(&candidate_slice) {
                 let s = score(&candidate);
                 if s > best_score {
                     best_score = s;
                     candidate.used_fallback = true;
-                    candidate
-                        .repair_log
-                        .push(format!("Rust forced OpenNBS v{ver} recovery decoder."));
+                    candidate.repair_log.push(if ver == 0 {
+                        "Rust Classic NBS v0 recovery decoder.".to_string()
+                    } else {
+                        format!("Rust forced OpenNBS v{ver} recovery decoder.")
+                    });
                     best = Some(candidate);
                 }
             }

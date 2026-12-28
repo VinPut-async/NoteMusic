@@ -11,7 +11,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -22,6 +23,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.zip.CRC32
+import java.util.zip.CheckedOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -66,16 +68,23 @@ class NoteCraftBackupManager(
             return "notecraft-backup-$stamp.$NCB_EXTENSION"
         }
 
-        internal fun wrapKotlinEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray {
-            val crc = CRC32().apply { update(payload) }.value.toInt()
-            val buf = ByteBuffer.allocate(NCB_HEADER_LEN + payload.size).order(ByteOrder.LITTLE_ENDIAN)
+        internal fun buildEnvelopeHeader(crc32Value: Long, payloadLength: Int, includesAudio: Boolean): ByteArray {
+            val buf = ByteBuffer.allocate(NCB_HEADER_LEN).order(ByteOrder.LITTLE_ENDIAN)
             buf.put(NCB_MAGIC.toByteArray(Charsets.US_ASCII))
             buf.putShort(NCB_VERSION)
             buf.putShort(if (includesAudio) 1 else 0)
-            buf.putInt(crc)
-            buf.putInt(payload.size)
-            buf.put(payload)
+            buf.putInt(crc32Value.toInt())
+            buf.putInt(payloadLength)
             return buf.array()
+        }
+
+        internal fun wrapKotlinEnvelope(payload: ByteArray, includesAudio: Boolean): ByteArray {
+            val crc = CRC32().apply { update(payload) }.value
+            val header = buildEnvelopeHeader(crc, payload.size, includesAudio)
+            val out = ByteArray(NCB_HEADER_LEN + payload.size)
+            System.arraycopy(header, 0, out, 0, NCB_HEADER_LEN)
+            System.arraycopy(payload, 0, out, NCB_HEADER_LEN, payload.size)
+            return out
         }
 
         internal fun verifyKotlinEnvelope(bytes: ByteArray): Int {
@@ -154,90 +163,75 @@ class NoteCraftBackupManager(
             val refs = db.trackAlbumDao().getAllOnce()
             val history = db.historyDao().getAllOnce()
 
-            val zipBytes = ByteArrayOutputStream().use { baos ->
-                ZipOutputStream(baos).use { zip ->
-                    val manifest = JSONObject().apply {
-                        put("format", "NCB1")
-                        put("version", 1)
-                        put("appVersion", BuildConfig.VERSION_NAME)
-                        put("versionCode", BuildConfig.VERSION_CODE)
-                        put("createdAt", System.currentTimeMillis())
-                        put("trackCount", tracks.size)
-                        put("albumCount", albums.size)
-                        put("historyCount", history.size)
-                        put("includesAudio", includeAudioFiles)
-                    }
-                    putJsonEntry(zip, "manifest.json", manifest.toString(2))
-                    putJsonEntry(zip, "settings.json", encodeSettings(settings).toString(2))
-                    putJsonEntry(zip, "library.json", encodeLibrary(tracks, albums, refs, history).toString(2))
+            val stagedZip = File(context.cacheDir, "ncb_export_${System.nanoTime()}.tmp")
+            try {
+                val crc = CRC32()
+                val libraryDir = File(context.filesDir, "library").apply { mkdirs() }
+                val libraryCanonicalPrefix = libraryDir.canonicalPath + File.separator
 
-                    if (includeAudioFiles) {
-                        val addedNames = mutableSetOf<String>()
-                        val libraryDir = File(context.filesDir, "library")
-                        tracks.forEach { track ->
-                            val file = File(track.filePath)
-                            val safeEntryName = file.name
-                            if (file.exists() && file.isFile &&
-                                file.canonicalPath.startsWith(libraryDir.canonicalPath) &&
-                                addedNames.add(safeEntryName) &&
-                                file.length() <= 32L * 1024L * 1024L
-                            ) {
-                                zip.putNextEntry(ZipEntry("files/$safeEntryName"))
-                                file.inputStream().use { it.copyTo(zip, bufferSize = 32 * 1024) }
-                                zip.closeEntry()
+                CheckedOutputStream(BufferedOutputStream(stagedZip.outputStream(), 32 * 1024), crc).use { checked ->
+                    ZipOutputStream(checked).use { zip ->
+                        val manifest = JSONObject().apply {
+                            put("format", "NCB1")
+                            put("version", 1)
+                            put("appVersion", BuildConfig.VERSION_NAME)
+                            put("versionCode", BuildConfig.VERSION_CODE)
+                            put("createdAt", System.currentTimeMillis())
+                            put("trackCount", tracks.size)
+                            put("albumCount", albums.size)
+                            put("historyCount", history.size)
+                            put("includesAudio", includeAudioFiles)
+                        }
+                        putJsonEntry(zip, "manifest.json", manifest.toString(2))
+                        putJsonEntry(zip, "settings.json", encodeSettings(settings).toString(2))
+                        putJsonEntry(zip, "library.json", encodeLibrary(tracks, albums, refs, history).toString(2))
+
+                        if (includeAudioFiles) {
+                            val addedNames = mutableSetOf<String>()
+                            tracks.forEach { track ->
+                                val file = File(track.filePath)
+                                val safeEntryName = file.name
+                                if (file.exists() && file.isFile &&
+                                    file.canonicalPath.startsWith(libraryCanonicalPrefix) &&
+                                    addedNames.add(safeEntryName) &&
+                                    file.length() <= MAX_AUDIO_ENTRY_BYTES.toLong()
+                                ) {
+                                    zip.putNextEntry(ZipEntry("files/$safeEntryName"))
+                                    file.inputStream().use { it.copyTo(zip, bufferSize = 32 * 1024) }
+                                    zip.closeEntry()
+                                }
                             }
                         }
                     }
                 }
-                baos.toByteArray()
+
+                val payloadLen = stagedZip.length()
+                if (payloadLen > MAX_BACKUP_BYTES.toLong()) {
+                    error("Backup exceeds 128 MB safety limit. Try disabling 'Include audio files'.")
+                }
+                val header = buildEnvelopeHeader(crc.value, payloadLen.toInt(), includeAudioFiles)
+                val totalSize = NCB_HEADER_LEN + payloadLen
+
+                context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                    out.write(header)
+                    stagedZip.inputStream().use { input ->
+                        input.copyTo(out, bufferSize = 32 * 1024)
+                    }
+                    out.flush()
+                } ?: error("Cannot open destination file for writing.")
+
+                val mb = totalSize / (1024f * 1024f)
+                val sizeLabel = if (mb >= 1f) String.format(Locale.US, "%.1f MB", mb) else "${totalSize / 1024} KB"
+                "Backed up ${tracks.size} tracks & ${albums.size} albums ($sizeLabel)"
+            } finally {
+                stagedZip.delete()
             }
-
-            // Frame with native Rust NCB1 envelope + CRC-32 when bundled; otherwise Kotlin CRC32
-            val envelopeBytes = NativeRustDsp.wrapNcbEnvelope(zipBytes, includeAudioFiles)
-                ?: wrapKotlinEnvelope(zipBytes, includeAudioFiles)
-
-            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(envelopeBytes)
-                out.flush()
-            } ?: error("Cannot open destination file for writing.")
-
-            val mb = envelopeBytes.size / (1024f * 1024f)
-            val sizeLabel = if (mb >= 1f) String.format(Locale.US, "%.1f MB", mb) else "${envelopeBytes.size / 1024} KB"
-            "Backed up ${tracks.size} tracks & ${albums.size} albums ($sizeLabel)"
         }
     }
 
     suspend fun importFromUri(uri: Uri): Result<BackupImportSummary> = withContext(Dispatchers.IO) {
         runCatching {
-            val rawBytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(16 * 1024)
-                var total = 0
-                while (true) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    total += read
-                    if (total > MAX_BACKUP_BYTES) error("Backup file exceeds 128 MB safety limit.")
-                    out.write(buf, 0, read)
-                }
-                out.toByteArray()
-            } ?: error("Unable to read selected .ncb backup file.")
-
-            val rustCheck = NativeRustDsp.verifyNcbEnvelope(rawBytes)
-            val verifiedByRust: Boolean
-            val payloadOffset: Int
-            if (rustCheck != null) {
-                if (rustCheck < 0) {
-                    error(describeEnvelopeError(rustCheck))
-                }
-                verifiedByRust = true
-                payloadOffset = rustCheck and 0x3FFF_FFFF
-            } else {
-                verifiedByRust = false
-                payloadOffset = verifyKotlinEnvelope(rawBytes)
-            }
-
-            val zipSlice = rawBytes.copyOfRange(payloadOffset, rawBytes.size)
+            val stagedZip = File(context.cacheDir, "ncb_import_${System.nanoTime()}.tmp")
             val libraryDir = File(context.filesDir, "library").apply { mkdirs() }
             val libraryCanonicalPrefix = libraryDir.canonicalPath + File.separator
             val stagedFiles = mutableListOf<Pair<File, File>>()
@@ -246,9 +240,48 @@ class NoteCraftBackupManager(
             var libraryJson: String? = null
             var totalUncompressed = 0L
             var entryCount = 0
+            val verifiedByRust = false
 
             try {
-                ZipInputStream(ByteArrayInputStream(zipSlice)).use { zis ->
+                // Stream header & payload directly to temp file with incremental IEEE CRC-32 (matches backup_codec.rs)
+                context.contentResolver.openInputStream(uri)?.use { rawInput ->
+                    val header = ByteArray(NCB_HEADER_LEN)
+                    var headerRead = 0
+                    while (headerRead < NCB_HEADER_LEN) {
+                        val r = rawInput.read(header, headerRead, NCB_HEADER_LEN - headerRead)
+                        if (r <= 0) error(describeEnvelopeError(-1))
+                        headerRead += r
+                    }
+                    val hBuf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+                    val magicBytes = ByteArray(4)
+                    hBuf.get(magicBytes)
+                    if (String(magicBytes, Charsets.US_ASCII) != NCB_MAGIC) error(describeEnvelopeError(-2))
+                    if (hBuf.short != NCB_VERSION) error(describeEnvelopeError(-3))
+                    hBuf.short // flags
+                    val expectedCrc = hBuf.int.toLong() and 0xFFFFFFFFL
+                    val expectedLen = hBuf.int.toLong() and 0xFFFFFFFFL
+                    if (expectedLen > MAX_BACKUP_BYTES.toLong()) error(describeEnvelopeError(-6))
+
+                    val crc = CRC32()
+                    var totalPayload = 0L
+                    val buf = ByteArray(32 * 1024)
+                    BufferedOutputStream(stagedZip.outputStream(), 32 * 1024).use { out ->
+                        while (true) {
+                            val read = rawInput.read(buf)
+                            if (read <= 0) break
+                            totalPayload += read
+                            if (totalPayload > expectedLen || totalPayload > MAX_BACKUP_BYTES.toLong()) {
+                                error(describeEnvelopeError(-4))
+                            }
+                            crc.update(buf, 0, read)
+                            out.write(buf, 0, read)
+                        }
+                    }
+                    if (totalPayload != expectedLen) error(describeEnvelopeError(-4))
+                    if (crc.value != expectedCrc) error(describeEnvelopeError(-5))
+                } ?: error("Unable to read selected .ncb backup file.")
+
+                ZipInputStream(BufferedInputStream(stagedZip.inputStream(), 32 * 1024)).use { zis ->
                     while (true) {
                         val entry = zis.nextEntry ?: break
                         entryCount++
@@ -315,7 +348,7 @@ class NoteCraftBackupManager(
                             val a = albumArr.getJSONObject(i)
                             val name = a.optString("name").trim()
                             if (name.isNotEmpty()) {
-                                db.albumDao().insert(
+                                db.albumDao().insertIfAbsent(
                                     AlbumEntity(
                                         name = name,
                                         description = a.optString("description"),
@@ -337,10 +370,16 @@ class NoteCraftBackupManager(
                             val origPath = t.optString("filePath")
                             val safeStored = storedName.takeIf { it.isNotBlank() && !it.contains("..") && !it.contains('/') && !it.contains('\\') }
                             val bundledFile = safeStored?.let { File(libraryDir, it) }
+                            val safeOrigFile = origPath.takeIf { it.isNotBlank() }?.let { path ->
+                                runCatching {
+                                    val f = File(path)
+                                    f.takeIf { it.exists() && it.canonicalPath.startsWith(libraryCanonicalPrefix) }
+                                }.getOrNull()
+                            }
                             val resolvedPath = when {
                                 bundledFile != null && (bundledFile.exists() || stagedFiles.any { it.second.name == bundledFile.name }) -> bundledFile.absolutePath
-                                origPath.isNotBlank() && File(origPath).exists() -> origPath
-                                else -> bundledFile?.absolutePath ?: origPath
+                                safeOrigFile != null -> safeOrigFile.absolutePath
+                                else -> bundledFile?.absolutePath ?: ""
                             }
                             val existing = if (resolvedPath.isNotBlank()) db.trackDao().getByPath(resolvedPath) else null
                             if (existing != null) {
@@ -408,16 +447,33 @@ class NoteCraftBackupManager(
                     }
                 }
 
-                // Promote staged audio files only after manifest & DB transaction succeed
+                // Promote staged audio files only after manifest & DB transaction succeed (with rollback on error)
                 var restoredAudioFiles = 0
                 for ((staged, dest) in stagedFiles) {
-                    if (dest.exists()) dest.delete()
-                    if (staged.renameTo(dest)) {
-                        restoredAudioFiles++
-                    } else {
-                        staged.copyTo(dest, overwrite = true)
-                        staged.delete()
-                        restoredAudioFiles++
+                    val backup = File(libraryDir, "${dest.name}.ncbbak")
+                    val hadExisting = dest.exists()
+                    try {
+                        if (hadExisting) {
+                            if (backup.exists()) backup.delete()
+                            if (!dest.renameTo(backup)) {
+                                dest.copyTo(backup, overwrite = true)
+                                dest.delete()
+                            }
+                        }
+                        if (staged.renameTo(dest)) {
+                            restoredAudioFiles++
+                        } else {
+                            staged.copyTo(dest, overwrite = true)
+                            staged.delete()
+                            restoredAudioFiles++
+                        }
+                        if (backup.exists()) backup.delete()
+                    } catch (e: Throwable) {
+                        runCatching { staged.delete() }
+                        if (hadExisting && backup.exists() && !dest.exists()) {
+                            runCatching { backup.renameTo(dest) }
+                        }
+                        throw e
                     }
                 }
 
@@ -431,9 +487,9 @@ class NoteCraftBackupManager(
                     restoredAudioFiles = restoredAudioFiles,
                     verifiedByRust = verifiedByRust
                 )
-            } catch (err: Throwable) {
+            } finally {
+                runCatching { stagedZip.delete() }
                 stagedFiles.forEach { (staged, _) -> runCatching { staged.delete() } }
-                throw err
             }
         }
     }

@@ -84,7 +84,11 @@ import com.example.data.TrackAlbumCrossRef
 import com.example.data.TrackEntity
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassCluster
+import com.example.ui.components.LiquidGlassSearchBar
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.formatDuration
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.LocalNoteCraftStyle
 import kotlin.math.roundToInt
 
@@ -159,37 +163,74 @@ fun LibraryScreen(
                         color = style.subtleText
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("library_queue_button")) {
-                        BadgedBox(
-                            badge = {
-                                if (queueCount > 0) {
-                                    Badge(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary) {
-                                        Text(if (queueCount > 99) "99+" else queueCount.toString())
+                if (style.isLiquidGlass) {
+                    val lgInk = if (style.isDark) Color.White else Color(0xFF0E0E12)
+                    LiquidGlassCluster {
+                        IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("library_queue_button")) {
+                            BadgedBox(
+                                badge = {
+                                    if (queueCount > 0) {
+                                        Badge(containerColor = accent, contentColor = Color.White) {
+                                            Text(if (queueCount > 99) "99+" else queueCount.toString())
+                                        }
                                     }
                                 }
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = stringResource(R.string.cd_queue),
+                                    tint = lgInk
+                                )
                             }
-                        ) {
+                        }
+                        IconButton(onClick = onOpenEqualizer, modifier = Modifier.testTag("library_eq_button")) {
                             Icon(
-                                Icons.AutoMirrored.Rounded.QueueMusic,
-                                contentDescription = stringResource(R.string.cd_queue),
-                                tint = accent
+                                Icons.Rounded.Equalizer,
+                                contentDescription = stringResource(R.string.cd_equalizer),
+                                tint = lgInk
+                            )
+                        }
+                        IconButton(onClick = onImportClick, modifier = Modifier.testTag("library_import_button")) {
+                            Icon(
+                                Icons.Rounded.FileUpload,
+                                contentDescription = stringResource(R.string.cd_import),
+                                tint = lgInk
                             )
                         }
                     }
-                    IconButton(onClick = onOpenEqualizer, modifier = Modifier.testTag("library_eq_button")) {
-                        Icon(
-                            Icons.Rounded.Equalizer,
-                            contentDescription = stringResource(R.string.cd_equalizer),
-                            tint = accent
-                        )
-                    }
-                    IconButton(onClick = onImportClick, modifier = Modifier.testTag("library_import_button")) {
-                        Icon(
-                            Icons.Rounded.FileUpload,
-                            contentDescription = stringResource(R.string.cd_import),
-                            tint = accent
-                        )
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("library_queue_button")) {
+                            BadgedBox(
+                                badge = {
+                                    if (queueCount > 0) {
+                                        Badge(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                                            Text(if (queueCount > 99) "99+" else queueCount.toString())
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.QueueMusic,
+                                    contentDescription = stringResource(R.string.cd_queue),
+                                    tint = accent
+                                )
+                            }
+                        }
+                        IconButton(onClick = onOpenEqualizer, modifier = Modifier.testTag("library_eq_button")) {
+                            Icon(
+                                Icons.Rounded.Equalizer,
+                                contentDescription = stringResource(R.string.cd_equalizer),
+                                tint = accent
+                            )
+                        }
+                        IconButton(onClick = onImportClick, modifier = Modifier.testTag("library_import_button")) {
+                            Icon(
+                                Icons.Rounded.FileUpload,
+                                contentDescription = stringResource(R.string.cd_import),
+                                tint = accent
+                            )
+                        }
                     }
                 }
             }
@@ -211,14 +252,26 @@ fun LibraryScreen(
                     Box(
                         modifier = Modifier
                             .size(54.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary))),
+                            .then(
+                                if (style.isLiquidGlass) {
+                                    Modifier.liquidGlassSurface(
+                                        style = style,
+                                        shape = RoundedCornerShape(16.dp),
+                                        variant = LiquidGlassVariant.HYDRO,
+                                        cornerRadius = 16.dp
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary)))
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             Icons.Rounded.FolderOpen,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = if (style.isLiquidGlass) accent else MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -246,28 +299,38 @@ fun LibraryScreen(
 
         // Search input
         item {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = onSearchChange,
-                placeholder = { Text("Search songs, authors, albums...") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.cd_search)) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchChange("") }) {
-                            Icon(Icons.Rounded.Clear, contentDescription = stringResource(R.string.cd_clear))
+            if (style.isLiquidGlass) {
+                LiquidGlassSearchBar(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = "Search songs, authors, albums...",
+                    onClear = { onSearchChange("") },
+                    modifier = Modifier.fillMaxWidth().testTag("library_search_input")
+                )
+            } else {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text("Search songs, authors, albums...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.cd_search)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Rounded.Clear, contentDescription = stringResource(R.string.cd_clear))
+                            }
                         }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = style.glassSurface,
-                    unfocusedContainerColor = style.glassSurface,
-                    focusedBorderColor = accent,
-                    unfocusedBorderColor = style.glassBorderTop
-                ),
-                modifier = Modifier.fillMaxWidth().testTag("library_search_input")
-            )
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = style.glassSurface,
+                        unfocusedContainerColor = style.glassSurface,
+                        focusedBorderColor = accent,
+                        unfocusedBorderColor = style.glassBorderTop
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("library_search_input")
+                )
+            }
         }
 
         // Format filter chips

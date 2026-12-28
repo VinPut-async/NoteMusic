@@ -667,6 +667,7 @@ pub struct VisualizerState {
     smooth_bars: [f32; 24],
     smooth_blocks: [f32; 8],
     smooth_wave: [f32; 48],
+    wave_cursor: usize,
     smooth_pulse: f32,
     peak_energy: f32,
     shimmer_phase: f32,
@@ -679,6 +680,7 @@ impl VisualizerState {
             smooth_bars: [0.06; 24],
             smooth_blocks: [0.06; 8],
             smooth_wave: [0.0; 48],
+            wave_cursor: 0,
             smooth_pulse: 0.0,
             peak_energy: 0.0,
             shimmer_phase: 0.0,
@@ -690,6 +692,7 @@ impl VisualizerState {
         self.smooth_bars = [0.06; 24];
         self.smooth_blocks = [0.06; 8];
         self.smooth_wave = [0.0; 48];
+        self.wave_cursor = 0;
         self.smooth_pulse = 0.0;
         self.peak_energy = 0.0;
     }
@@ -905,7 +908,13 @@ impl DspEngine {
                 chunk_peak = am;
             }
             if frame % wave_step == 0 {
-                let w_idx = frame / wave_step;
+                let w_idx = if max_frames < 48 {
+                    let idx = self.vis.wave_cursor;
+                    self.vis.wave_cursor = (self.vis.wave_cursor + 1) % 48;
+                    idx
+                } else {
+                    frame / wave_step
+                };
                 if w_idx < 48 {
                     let prev = self.vis.smooth_wave[w_idx];
                     self.vis.smooth_wave[w_idx] = prev * 0.55 + mono * 0.45;

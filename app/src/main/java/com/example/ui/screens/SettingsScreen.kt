@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +34,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.Animation
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Backup
@@ -50,8 +53,6 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Headset
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Login
-import androidx.compose.material.icons.rounded.Logout
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Public
@@ -104,8 +105,12 @@ import com.example.data.ThemeStyle
 import com.example.data.UserSettings
 import com.example.ui.components.ExpressiveShapesTokens
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassSlider
+import com.example.ui.components.LiquidGlassToggle
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
 import com.example.ui.components.expressiveGlossSheen
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.LocalNoteCraftStyle
 import com.example.ui.theme.fontFamilyFor
 import kotlin.math.roundToInt
@@ -199,12 +204,12 @@ fun SettingsScreen(
             }
         }
 
-        // Theme Style & Mode Matrix (6 combinations: M3, M3 Expressive & Frost Glass, Light/Dark)
+        // Theme Style & Mode Matrix (8 combinations: M3, M3 Expressive, Frost Glass & Liquid Glass, Light/Dark)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.Style, contentDescription = null, tint = accent)
-                    Text("Theme Appearance (6 Modes)", style = MaterialTheme.typography.titleMedium)
+                    Text("Theme Appearance (8 Modes)", style = MaterialTheme.typography.titleMedium)
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 val combos = listOf(
@@ -213,7 +218,9 @@ fun SettingsScreen(
                     Triple(ThemeStyle.MATERIAL3_EXPRESSIVE, ThemeMode.LIGHT, "M3 Expressive Light"),
                     Triple(ThemeStyle.MATERIAL3_EXPRESSIVE, ThemeMode.DARK, "M3 Expressive Dark"),
                     Triple(ThemeStyle.FROST_GLASS, ThemeMode.LIGHT, "Frost Glass Light"),
-                    Triple(ThemeStyle.FROST_GLASS, ThemeMode.DARK, "Frost Glass Dark")
+                    Triple(ThemeStyle.FROST_GLASS, ThemeMode.DARK, "Frost Glass Dark"),
+                    Triple(ThemeStyle.LIQUID_GLASS, ThemeMode.LIGHT, "Liquid Glass Light"),
+                    Triple(ThemeStyle.LIQUID_GLASS, ThemeMode.DARK, "Liquid Glass Dark")
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     combos.chunked(2).forEach { pair ->
@@ -223,20 +230,34 @@ fun SettingsScreen(
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(
-                                            if (selected) accent.copy(alpha = 0.22f)
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                                        )
-                                        .expressiveGlossSheen(
-                                            enabled = style.isExpressive,
-                                            isDark = style.isDark,
-                                            intensity = if (selected) 0.85f else 0.50f
-                                        )
-                                        .border(
-                                            width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
-                                            color = if (selected) accent else style.glassBorderTop,
-                                            shape = RoundedCornerShape(14.dp)
+                                        .then(
+                                            if (style.isLiquidGlass) {
+                                                Modifier.liquidGlassSurface(
+                                                    style = style,
+                                                    shape = RoundedCornerShape(14.dp),
+                                                    variant = if (selected) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                                                    cornerRadius = 14.dp,
+                                                    veilColor = if (selected) accent.copy(alpha = 0.14f) else null,
+                                                    borderAccent = if (selected) accent else null
+                                                )
+                                            } else {
+                                                Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        if (selected) accent.copy(alpha = 0.22f)
+                                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                                    )
+                                                    .expressiveGlossSheen(
+                                                        enabled = style.isExpressive,
+                                                        isDark = style.isDark,
+                                                        intensity = if (selected) 0.85f else 0.50f
+                                                    )
+                                                    .border(
+                                                        width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                                        color = if (selected) accent else style.glassBorderTop,
+                                                        shape = RoundedCornerShape(14.dp)
+                                                    )
+                                            }
                                         )
                                         .clickable {
                                             onSetThemeStyle(ts)
@@ -287,20 +308,34 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (selected) accent.copy(alpha = 0.20f)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                )
-                                .expressiveGlossSheen(
-                                    enabled = style.isExpressive,
-                                    isDark = style.isDark,
-                                    intensity = if (selected) 0.72f else 0.38f
-                                )
-                                .border(
-                                    width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
-                                    color = if (selected) accent else style.glassBorderTop,
-                                    shape = RoundedCornerShape(14.dp)
+                                .then(
+                                    if (style.isLiquidGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            style = style,
+                                            shape = RoundedCornerShape(14.dp),
+                                            variant = if (selected) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                                            cornerRadius = 14.dp,
+                                            veilColor = if (selected) accent.copy(alpha = 0.14f) else null,
+                                            borderAccent = if (selected) accent else null
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (selected) accent.copy(alpha = 0.20f)
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                            )
+                                            .expressiveGlossSheen(
+                                                enabled = style.isExpressive,
+                                                isDark = style.isDark,
+                                                intensity = if (selected) 0.72f else 0.38f
+                                            )
+                                            .border(
+                                                width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                                color = if (selected) accent else style.glassBorderTop,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                    }
                                 )
                                 .clickable { onSetMotionStyle(motion) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -350,17 +385,31 @@ fun SettingsScreen(
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(swatchShape)
-                                    .background(color, swatchShape)
-                                    .expressiveGlossSheen(
-                                        enabled = style.isExpressive,
-                                        isDark = style.isDark,
-                                        intensity = 1.0f
-                                    )
-                                    .border(
-                                        width = if (selected) 2.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
-                                        color = if (selected) MaterialTheme.colorScheme.onSurface else style.glassBorderTop,
-                                        shape = swatchShape
+                                    .then(
+                                        if (style.isLiquidGlass) {
+                                            Modifier.liquidGlassSurface(
+                                                style = style,
+                                                shape = CircleShape,
+                                                variant = LiquidGlassVariant.VELVET,
+                                                cornerRadius = 22.dp,
+                                                veilColor = color.copy(alpha = 0.92f),
+                                                borderAccent = if (selected) MaterialTheme.colorScheme.onSurface else null
+                                            )
+                                        } else {
+                                            Modifier
+                                                .clip(swatchShape)
+                                                .background(color, swatchShape)
+                                                .expressiveGlossSheen(
+                                                    enabled = style.isExpressive,
+                                                    isDark = style.isDark,
+                                                    intensity = 1.0f
+                                                )
+                                                .border(
+                                                    width = if (selected) 2.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                                    color = if (selected) MaterialTheme.colorScheme.onSurface else style.glassBorderTop,
+                                                    shape = swatchShape
+                                                )
+                                        }
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -442,13 +491,24 @@ fun SettingsScreen(
                     }
                     Text("${settings.frostBlurDp.roundToInt()} dp", style = MaterialTheme.typography.labelMedium, color = accent)
                 }
-                Slider(
-                    value = settings.frostBlurDp,
-                    onValueChange = onSetFrostBlur,
-                    valueRange = 0f..32f,
-                    colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                    modifier = Modifier.fillMaxWidth().testTag("frost_blur_slider")
-                )
+                if (style.isLiquidGlass) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LiquidGlassSlider(
+                        value = settings.frostBlurDp,
+                        onValueChange = onSetFrostBlur,
+                        valueRange = 0f..32f,
+                        showValue = false,
+                        modifier = Modifier.fillMaxWidth().testTag("frost_blur_slider")
+                    )
+                } else {
+                    Slider(
+                        value = settings.frostBlurDp,
+                        onValueChange = onSetFrostBlur,
+                        valueRange = 0f..32f,
+                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                        modifier = Modifier.fillMaxWidth().testTag("frost_blur_slider")
+                    )
+                }
             }
         }
 
@@ -504,20 +564,34 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (selected) accent.copy(alpha = 0.18f)
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                                )
-                                .expressiveGlossSheen(
-                                    enabled = style.isExpressive,
-                                    isDark = style.isDark,
-                                    intensity = if (selected) 0.70f else 0.36f
-                                )
-                                .border(
-                                    width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
-                                    color = if (selected) accent else style.glassBorderTop,
-                                    shape = RoundedCornerShape(14.dp)
+                                .then(
+                                    if (style.isLiquidGlass) {
+                                        Modifier.liquidGlassSurface(
+                                            style = style,
+                                            shape = RoundedCornerShape(14.dp),
+                                            variant = if (selected) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                                            cornerRadius = 14.dp,
+                                            veilColor = if (selected) accent.copy(alpha = 0.14f) else null,
+                                            borderAccent = if (selected) accent else null
+                                        )
+                                    } else {
+                                        Modifier
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(
+                                                if (selected) accent.copy(alpha = 0.18f)
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                            )
+                                            .expressiveGlossSheen(
+                                                enabled = style.isExpressive,
+                                                isDark = style.isDark,
+                                                intensity = if (selected) 0.70f else 0.36f
+                                            )
+                                            .border(
+                                                width = if (selected) 1.5.dp else UNIFIED_GLASS_BORDER_WIDTH,
+                                                color = if (selected) accent else style.glassBorderTop,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                    }
                                 )
                                 .clickable { onSetFont(font) }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
@@ -573,11 +647,20 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Switch(
-                        checked = settings.discordRpcEnabled,
-                        onCheckedChange = onSetDiscordRpcEnabled,
-                        modifier = Modifier.testTag("discord_rpc_switch")
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (style.isLiquidGlass) {
+                        LiquidGlassToggle(
+                            checked = settings.discordRpcEnabled,
+                            onCheckedChange = onSetDiscordRpcEnabled,
+                            modifier = Modifier.testTag("discord_rpc_switch")
+                        )
+                    } else {
+                        Switch(
+                            checked = settings.discordRpcEnabled,
+                            onCheckedChange = onSetDiscordRpcEnabled,
+                            modifier = Modifier.testTag("discord_rpc_switch")
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
@@ -665,7 +748,7 @@ fun SettingsScreen(
                         onClick = { showWorldSignInDialog = true },
                         modifier = Modifier.weight(1f).testTag("settings_world_signin_button")
                     ) {
-                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(if (settings.worldSignedIn) "Refresh Sign-In" else "Sign In via Web")
                     }
@@ -674,7 +757,7 @@ fun SettingsScreen(
                             onClick = onWorldSignOut,
                             modifier = Modifier.testTag("settings_world_signout_button")
                         ) {
-                            Icon(Icons.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.AutoMirrored.Rounded.Logout, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text("Sign Out")
                         }
@@ -706,11 +789,20 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Switch(
-                        checked = settings.visualizerEnabled,
-                        onCheckedChange = onSetVisualizerEnabled,
-                        modifier = Modifier.testTag("visualizer_master_switch")
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (style.isLiquidGlass) {
+                        LiquidGlassToggle(
+                            checked = settings.visualizerEnabled,
+                            onCheckedChange = onSetVisualizerEnabled,
+                            modifier = Modifier.testTag("visualizer_master_switch")
+                        )
+                    } else {
+                        Switch(
+                            checked = settings.visualizerEnabled,
+                            onCheckedChange = onSetVisualizerEnabled,
+                            modifier = Modifier.testTag("visualizer_master_switch")
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -736,11 +828,20 @@ fun SettingsScreen(
                                 Text(vStyle.label, style = MaterialTheme.typography.titleSmall)
                                 Text(desc, style = MaterialTheme.typography.bodySmall, color = style.subtleText)
                             }
-                            Switch(
-                                checked = isEnabled && settings.visualizerEnabled,
-                                onCheckedChange = { checked -> onSetVisualizerStyleEnabled(vStyle, checked) },
-                                modifier = Modifier.testTag("visualizer_toggle_${vStyle.name.lowercase()}")
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            if (style.isLiquidGlass) {
+                                LiquidGlassToggle(
+                                    checked = isEnabled && settings.visualizerEnabled,
+                                    onCheckedChange = { checked -> onSetVisualizerStyleEnabled(vStyle, checked) },
+                                    modifier = Modifier.testTag("visualizer_toggle_${vStyle.name.lowercase()}")
+                                )
+                            } else {
+                                Switch(
+                                    checked = isEnabled && settings.visualizerEnabled,
+                                    onCheckedChange = { checked -> onSetVisualizerStyleEnabled(vStyle, checked) },
+                                    modifier = Modifier.testTag("visualizer_toggle_${vStyle.name.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -770,11 +871,20 @@ fun SettingsScreen(
                             )
                         }
                     }
-                    Switch(
-                        checked = settings.autoFallbackRepair,
-                        onCheckedChange = onSetAutoFallback,
-                        modifier = Modifier.testTag("auto_fallback_switch")
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (style.isLiquidGlass) {
+                        LiquidGlassToggle(
+                            checked = settings.autoFallbackRepair,
+                            onCheckedChange = onSetAutoFallback,
+                            modifier = Modifier.testTag("auto_fallback_switch")
+                        )
+                    } else {
+                        Switch(
+                            checked = settings.autoFallbackRepair,
+                            onCheckedChange = onSetAutoFallback,
+                            modifier = Modifier.testTag("auto_fallback_switch")
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
                 OutlinedButton(
@@ -832,11 +942,20 @@ fun SettingsScreen(
                             color = style.subtleText
                         )
                     }
-                    Switch(
-                        checked = includeAudioInBackup,
-                        onCheckedChange = { includeAudioInBackup = it },
-                        modifier = Modifier.testTag("backup_include_audio_switch")
-                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    if (style.isLiquidGlass) {
+                        LiquidGlassToggle(
+                            checked = includeAudioInBackup,
+                            onCheckedChange = { includeAudioInBackup = it },
+                            modifier = Modifier.testTag("backup_include_audio_switch")
+                        )
+                    } else {
+                        Switch(
+                            checked = includeAudioInBackup,
+                            onCheckedChange = { includeAudioInBackup = it },
+                            modifier = Modifier.testTag("backup_include_audio_switch")
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
@@ -963,12 +1082,27 @@ private fun WorldSignInWebDialog(
                                 }
                             }
                             webViewClient = object : WebViewClient() {
+                                override fun shouldOverrideUrlLoading(
+                                    view: WebView?,
+                                    request: WebResourceRequest?
+                                ): Boolean {
+                                    val scheme = request?.url?.scheme?.lowercase().orEmpty()
+                                    return scheme != "https" && scheme != "http"
+                                }
+
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
                                     CookieManager.getInstance().flush()
                                 }
                             }
                             loadUrl("https://noteblock.world")
+                        }
+                    },
+                    onRelease = { webView ->
+                        runCatching {
+                            CookieManager.getInstance().flush()
+                            webView.stopLoading()
+                            webView.destroy()
                         }
                     }
                 )

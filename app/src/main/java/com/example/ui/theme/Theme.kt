@@ -22,6 +22,7 @@ data class NoteCraftVisualStyle(
     val isDark: Boolean,
     val isFrostGlass: Boolean,
     val isExpressive: Boolean,
+    val isLiquidGlass: Boolean = false,
     val glassSurface: Color,
     val glassSurfaceStrong: Color,
     val glassBorderTop: Color,
@@ -38,6 +39,7 @@ val LocalNoteCraftStyle = staticCompositionLocalOf {
         isDark = true,
         isFrostGlass = true,
         isExpressive = false,
+        isLiquidGlass = false,
         glassSurface = Color(0x99111920),
         glassSurfaceStrong = Color(0xCC111920),
         glassBorderTop = Color.White.copy(alpha = 0.24f),
@@ -63,13 +65,21 @@ private val ExpressiveShapes = Shapes(
     extraLarge = RoundedCornerShape(36.dp)
 )
 
+private val LiquidGlassShapes = Shapes(
+    small = RoundedCornerShape(16.dp),
+    medium = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(36.dp)
+)
+
 @Composable
 fun NoteCraftTheme(
     settings: UserSettings,
     content: @Composable () -> Unit
 ) {
     val isDark = settings.themeMode == ThemeMode.DARK
-    val isFrost = settings.themeStyle == ThemeStyle.FROST_GLASS
+    val isLiquid = settings.themeStyle == ThemeStyle.LIQUID_GLASS
+    val isFrost = settings.themeStyle == ThemeStyle.FROST_GLASS || isLiquid
     val isExpressive = settings.themeStyle == ThemeStyle.MATERIAL3_EXPRESSIVE
     val accent = Color(settings.accent.primaryHex)
     val accentSecondary = Color(settings.accent.secondaryHex)
@@ -82,8 +92,27 @@ fun NoteCraftTheme(
     val expressiveContainerLight = lerpColor(Color(0xFFECEFF4), accent, 0.10f)
 
     val colorScheme = if (isDark) {
-        if (isExpressive) {
-            darkColorScheme(
+        when {
+            isLiquid -> darkColorScheme(
+                primary = accent,
+                onPrimary = Color.White,
+                primaryContainer = accent.copy(alpha = 0.24f),
+                onPrimaryContainer = accentSecondary,
+                secondary = accentSecondary,
+                onSecondary = LiquidObsidianRoot,
+                secondaryContainer = LiquidObsidianElevated,
+                onSecondaryContainer = LiquidObsidianInk,
+                tertiary = LiquidCrimsonGlow,
+                background = LiquidObsidianRoot,
+                onBackground = LiquidObsidianInk,
+                surface = LiquidObsidianChrome,
+                onSurface = LiquidObsidianInk,
+                surfaceVariant = LiquidObsidianElevated,
+                onSurfaceVariant = LiquidObsidianInkSecondary,
+                outline = Color.White.copy(alpha = 0.18f),
+                outlineVariant = Color.White.copy(alpha = 0.08f)
+            )
+            isExpressive -> darkColorScheme(
                 primary = lerpColor(accent, Color.White, 0.16f),
                 onPrimary = Color(0xFF041610),
                 primaryContainer = accent.copy(alpha = 0.28f),
@@ -102,8 +131,7 @@ fun NoteCraftTheme(
                 outline = lerpColor(Color(0xFF435059), accent, 0.18f),
                 outlineVariant = Color(0xFF2B343C)
             )
-        } else {
-            darkColorScheme(
+            else -> darkColorScheme(
                 primary = accent,
                 onPrimary = Color(0xFF04140E),
                 primaryContainer = accent.copy(alpha = 0.22f),
@@ -123,29 +151,52 @@ fun NoteCraftTheme(
             )
         }
     } else {
-        if (isExpressive) {
-            val strongAccent = darkenForLight(settings.accent)
-            lightColorScheme(
-                primary = strongAccent,
-                onPrimary = Color.White,
-                primaryContainer = accent.copy(alpha = 0.22f),
-                onPrimaryContainer = lerpColor(strongAccent, Color.Black, 0.35f),
-                secondary = lerpColor(strongAccent, Color(0xFF3B82F6), 0.18f),
-                onSecondary = Color.White,
-                secondaryContainer = expressiveContainerLight,
-                onSecondaryContainer = Color(0xFF13221F),
-                tertiary = Color(0xFF6750A4),
-                background = expressiveTintLight,
-                onBackground = Color(0xFF12161C),
-                surface = expressiveSurfaceLight,
-                onSurface = Color(0xFF12161C),
-                surfaceVariant = expressiveContainerLight,
-                onSurfaceVariant = Color(0xFF47545C),
-                outline = lerpColor(Color(0xFF9AA7B0), strongAccent, 0.22f),
-                outlineVariant = Color(0xFFD6DEE5)
-            )
-        } else {
-            lightColorScheme(
+        when {
+            isLiquid -> {
+                val strongAccent = darkenForLight(settings.accent)
+                lightColorScheme(
+                    primary = strongAccent,
+                    onPrimary = Color.White,
+                    primaryContainer = accent.copy(alpha = 0.18f),
+                    onPrimaryContainer = strongAccent,
+                    secondary = accent,
+                    onSecondary = Color.White,
+                    secondaryContainer = LiquidPearlVariant,
+                    onSecondaryContainer = LiquidPearlInk,
+                    tertiary = LiquidBurgundy,
+                    background = LiquidPearlRoot,
+                    onBackground = LiquidPearlInk,
+                    surface = LiquidPearlChrome,
+                    onSurface = LiquidPearlInk,
+                    surfaceVariant = LiquidPearlVariant,
+                    onSurfaceVariant = LiquidPearlInkSecondary,
+                    outline = Color(0xFF0E0E12).copy(alpha = 0.14f),
+                    outlineVariant = Color(0xFF0E0E12).copy(alpha = 0.08f)
+                )
+            }
+            isExpressive -> {
+                val strongAccent = darkenForLight(settings.accent)
+                lightColorScheme(
+                    primary = strongAccent,
+                    onPrimary = Color.White,
+                    primaryContainer = accent.copy(alpha = 0.22f),
+                    onPrimaryContainer = lerpColor(strongAccent, Color.Black, 0.35f),
+                    secondary = lerpColor(strongAccent, Color(0xFF3B82F6), 0.18f),
+                    onSecondary = Color.White,
+                    secondaryContainer = expressiveContainerLight,
+                    onSecondaryContainer = Color(0xFF13221F),
+                    tertiary = Color(0xFF6750A4),
+                    background = expressiveTintLight,
+                    onBackground = Color(0xFF12161C),
+                    surface = expressiveSurfaceLight,
+                    onSurface = Color(0xFF12161C),
+                    surfaceVariant = expressiveContainerLight,
+                    onSurfaceVariant = Color(0xFF47545C),
+                    outline = lerpColor(Color(0xFF9AA7B0), strongAccent, 0.22f),
+                    outlineVariant = Color(0xFFD6DEE5)
+                )
+            }
+            else -> lightColorScheme(
                 primary = darkenForLight(settings.accent),
                 onPrimary = Color.White,
                 primaryContainer = accent.copy(alpha = 0.16f),
@@ -167,6 +218,41 @@ fun NoteCraftTheme(
     }
 
     val visualStyle = when (settings.themeStyle) {
+        ThemeStyle.LIQUID_GLASS -> {
+            if (isDark) {
+                NoteCraftVisualStyle(
+                    themeStyle = ThemeStyle.LIQUID_GLASS,
+                    isDark = true,
+                    isFrostGlass = true,
+                    isExpressive = false,
+                    isLiquidGlass = true,
+                    glassSurface = Color(0xFF18181E).copy(alpha = 0.56f),
+                    glassSurfaceStrong = Color(0xFF18181E).copy(alpha = 0.68f),
+                    glassBorderTop = Color.White.copy(alpha = 0.28f),
+                    glassBorderBottom = Color.White.copy(alpha = 0.14f),
+                    accentColor = accent,
+                    accentSoft = accent.copy(alpha = 0.14f),
+                    backdropScrim = Color.Black.copy(alpha = 0.58f),
+                    subtleText = Color.White.copy(alpha = 0.64f)
+                )
+            } else {
+                NoteCraftVisualStyle(
+                    themeStyle = ThemeStyle.LIQUID_GLASS,
+                    isDark = false,
+                    isFrostGlass = true,
+                    isExpressive = false,
+                    isLiquidGlass = true,
+                    glassSurface = Color.White.copy(alpha = 0.62f),
+                    glassSurfaceStrong = Color.White.copy(alpha = 0.78f),
+                    glassBorderTop = Color.White.copy(alpha = 0.85f),
+                    glassBorderBottom = Color(0xFF0F0F14).copy(alpha = 0.10f),
+                    accentColor = darkenForLight(settings.accent),
+                    accentSoft = accent.copy(alpha = 0.14f),
+                    backdropScrim = Color(0xFFF3F3F7).copy(alpha = 0.30f),
+                    subtleText = Color(0xFF0E0E12).copy(alpha = 0.56f)
+                )
+            }
+        }
         ThemeStyle.FROST_GLASS -> {
             if (isDark) {
                 NoteCraftVisualStyle(
@@ -274,7 +360,11 @@ fun NoteCraftTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = buildNoteCraftTypography(settings.fontChoice, settings.customFontPath),
-            shapes = if (isExpressive) ExpressiveShapes else NoteCraftShapes,
+            shapes = when {
+                isLiquid -> LiquidGlassShapes
+                isExpressive -> ExpressiveShapes
+                else -> NoteCraftShapes
+            },
             content = content
         )
     }
@@ -297,4 +387,5 @@ private fun darkenForLight(accent: AccentPalette): Color = when (accent) {
     AccentPalette.GOLD -> Color(0xFFB45309)
     AccentPalette.REDSTONE -> Color(0xFFBE123C)
     AccentPalette.LAPIS -> Color(0xFF1D4ED8)
+    AccentPalette.CRIMSON -> LiquidBurgundy
 }

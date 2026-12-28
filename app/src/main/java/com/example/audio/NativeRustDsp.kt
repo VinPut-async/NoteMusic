@@ -19,10 +19,10 @@ object NativeRustDsp {
 
     val isLibraryLoaded: Boolean = runCatching {
         System.loadLibrary("notecraft_dsp")
-        Log.i(TAG, "Loaded native Rust library (libnotecraft_dsp.so)")
+        runCatching { Log.i(TAG, "Loaded native Rust library (libnotecraft_dsp.so)") }
         true
     }.getOrElse { err ->
-        Log.i(TAG, "Rust library not bundled (${err.javaClass.simpleName}); using Kotlin fallback")
+        runCatching { Log.i(TAG, "Rust library not bundled (${err.javaClass.simpleName}); using Kotlin fallback") }
         false
     }
 
@@ -36,10 +36,12 @@ object NativeRustDsp {
 
     init {
         if (isLibraryLoaded && !isAvailable) {
-            Log.w(
-                TAG,
-                "Rust protocol mismatch (got v$protocolVersion, expected v$EXPECTED_PROTOCOL_VERSION); using Kotlin fallback"
-            )
+            runCatching {
+                Log.w(
+                    TAG,
+                    "Rust protocol mismatch (got v$protocolVersion, expected v$EXPECTED_PROTOCOL_VERSION); using Kotlin fallback"
+                )
+            }
         }
     }
 

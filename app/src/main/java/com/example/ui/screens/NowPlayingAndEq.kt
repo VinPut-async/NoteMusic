@@ -109,11 +109,17 @@ import com.example.ui.components.ExpressiveShapesTokens
 import com.example.ui.components.FormatBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.components.InteractiveAudioVisualizerHost
+import com.example.ui.components.LiquidGlassOrbButton
+import com.example.ui.components.LiquidGlassSlider
+import com.example.ui.components.LiquidGlassToggle
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
 import com.example.ui.components.expressiveGlossSheen
 import com.example.ui.components.formatDuration
+import com.example.ui.components.liquidGlassSurface
 import com.example.ui.theme.LocalNoteCraftStyle
 import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @Composable
@@ -157,8 +163,11 @@ fun NowPlayingOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(
-                if (style.isFrostGlass) style.glassSurfaceStrong.copy(alpha = if (style.isDark) 0.90f else 0.88f)
-                else MaterialTheme.colorScheme.background
+                when {
+                    style.isLiquidGlass -> style.glassSurfaceStrong.copy(alpha = if (style.isDark) 0.92f else 0.90f)
+                    style.isFrostGlass -> style.glassSurfaceStrong.copy(alpha = if (style.isDark) 0.90f else 0.88f)
+                    else -> MaterialTheme.colorScheme.background
+                }
             )
             .windowInsetsPadding(WindowInsets.safeDrawing)
     ) {
@@ -381,16 +390,26 @@ fun NowPlayingOverlay(
 
             // Seek Slider
             val dur = playback.durationMs.coerceAtLeast(1L)
-            Slider(
-                value = (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                onValueChange = { frac -> onSeek((frac * dur).toLong()) },
-                colors = SliderDefaults.colors(
-                    thumbColor = accent,
-                    activeTrackColor = accent,
-                    inactiveTrackColor = accent.copy(alpha = 0.2f)
-                ),
-                modifier = Modifier.fillMaxWidth().testTag("player_seek_slider")
-            )
+            val seekFraction = (playback.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+            if (style.isLiquidGlass) {
+                LiquidGlassSlider(
+                    value = seekFraction,
+                    onValueChange = { frac -> onSeek((frac * dur).toLong()) },
+                    showValue = false,
+                    modifier = Modifier.fillMaxWidth().testTag("player_seek_slider")
+                )
+            } else {
+                Slider(
+                    value = seekFraction,
+                    onValueChange = { frac -> onSeek((frac * dur).toLong()) },
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = accent.copy(alpha = 0.2f)
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("player_seek_slider")
+                )
+            }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(formatDuration(playback.positionMs), style = MaterialTheme.typography.labelSmall, color = style.subtleText)
                 if (sequence != null) {
@@ -405,128 +424,179 @@ fun NowPlayingOverlay(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Main Transport Controls (distinct playful shapes & subtle glossy top-right 3D sheen in M3 Expressive)
+            // Main Transport Controls (Liquid Glass orbs / M3 Expressive shapes / classic icons)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val shuffleShape = ExpressiveShapesTokens.squareButtonShape(0, style.isExpressive)
-                val prevShape = ExpressiveShapesTokens.squareButtonShape(1, style.isExpressive)
-                val playShape = ExpressiveShapesTokens.squareButtonShape(2, style.isExpressive)
-                val nextShape = ExpressiveShapesTokens.squareButtonShape(3, style.isExpressive)
-                val repeatShape = ExpressiveShapesTokens.squareButtonShape(4, style.isExpressive)
-
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(shuffleShape)
-                        .background(
-                            if (style.isExpressive) {
-                                if (shuffleEnabled) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
-                            } else Color.Transparent
-                        )
-                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
-                        .then(
-                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, shuffleShape)
-                            else Modifier
-                        )
-                        .clickable(onClick = onToggleShuffle)
-                        .testTag("shuffle_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.Shuffle,
+                if (style.isLiquidGlass) {
+                    val lgInk = if (style.isDark) Color.White else Color(0xFF0E0E12)
+                    LiquidGlassOrbButton(
+                        onClick = onToggleShuffle,
+                        icon = Icons.Rounded.Shuffle,
                         contentDescription = stringResource(R.string.cd_shuffle),
-                        tint = if (shuffleEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        size = 48.dp,
+                        variant = if (shuffleEnabled) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                        tint = if (shuffleEnabled) accent else style.subtleText,
+                        accentFill = if (shuffleEnabled) accent.copy(alpha = 0.14f) else null,
+                        modifier = Modifier.testTag("shuffle_button")
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(prevShape)
-                        .background(
-                            if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
-                        )
-                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
-                        .then(
-                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, prevShape)
-                            else Modifier
-                        )
-                        .clickable(onClick = onPrev)
-                        .testTag("prev_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.SkipPrevious,
+                    LiquidGlassOrbButton(
+                        onClick = onPrev,
+                        icon = Icons.Rounded.SkipPrevious,
                         contentDescription = stringResource(R.string.cd_previous),
-                        modifier = Modifier.size(30.dp)
+                        size = 52.dp,
+                        variant = LiquidGlassVariant.HYDRO,
+                        tint = lgInk,
+                        modifier = Modifier.testTag("prev_button")
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(playShape)
-                        .background(
-                            Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary))
-                        )
-                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.25f)
-                        .clickable(onClick = onTogglePlay)
-                        .testTag("player_play_pause_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    LiquidGlassOrbButton(
+                        onClick = onTogglePlay,
+                        icon = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playback.isPlaying) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play),
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(36.dp)
+                        size = 68.dp,
+                        variant = LiquidGlassVariant.VELVET,
+                        tint = lgInk,
+                        modifier = Modifier.testTag("player_play_pause_button")
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(52.dp)
-                        .clip(nextShape)
-                        .background(
-                            if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
-                        )
-                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
-                        .then(
-                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, nextShape)
-                            else Modifier
-                        )
-                        .clickable(onClick = onNext)
-                        .testTag("next_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.SkipNext,
+                    LiquidGlassOrbButton(
+                        onClick = onNext,
+                        icon = Icons.Rounded.SkipNext,
                         contentDescription = stringResource(R.string.cd_next),
-                        modifier = Modifier.size(30.dp)
+                        size = 52.dp,
+                        variant = LiquidGlassVariant.HYDRO,
+                        tint = lgInk,
+                        modifier = Modifier.testTag("next_button")
                     )
-                }
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(repeatShape)
-                        .background(
-                            if (style.isExpressive) {
-                                if (repeatMode != RepeatMode.OFF) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
-                            } else Color.Transparent
-                        )
-                        .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
-                        .then(
-                            if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, repeatShape)
-                            else Modifier
-                        )
-                        .clickable(onClick = onCycleRepeat)
-                        .testTag("repeat_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                    LiquidGlassOrbButton(
+                        onClick = onCycleRepeat,
+                        icon = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                         contentDescription = stringResource(R.string.cd_loop),
-                        tint = if (repeatMode != RepeatMode.OFF) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        size = 48.dp,
+                        variant = if (repeatMode != RepeatMode.OFF) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                        tint = if (repeatMode != RepeatMode.OFF) accent else style.subtleText,
+                        accentFill = if (repeatMode != RepeatMode.OFF) accent.copy(alpha = 0.14f) else null,
+                        modifier = Modifier.testTag("repeat_button")
                     )
+                } else {
+                    val shuffleShape = ExpressiveShapesTokens.squareButtonShape(0, style.isExpressive)
+                    val prevShape = ExpressiveShapesTokens.squareButtonShape(1, style.isExpressive)
+                    val playShape = ExpressiveShapesTokens.squareButtonShape(2, style.isExpressive)
+                    val nextShape = ExpressiveShapesTokens.squareButtonShape(3, style.isExpressive)
+                    val repeatShape = ExpressiveShapesTokens.squareButtonShape(4, style.isExpressive)
+
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(shuffleShape)
+                            .background(
+                                if (style.isExpressive) {
+                                    if (shuffleEnabled) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
+                                } else Color.Transparent
+                            )
+                            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
+                            .then(
+                                if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, shuffleShape)
+                                else Modifier
+                            )
+                            .clickable(onClick = onToggleShuffle)
+                            .testTag("shuffle_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.Shuffle,
+                            contentDescription = stringResource(R.string.cd_shuffle),
+                            tint = if (shuffleEnabled) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(prevShape)
+                            .background(
+                                if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+                            )
+                            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
+                            .then(
+                                if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, prevShape)
+                                else Modifier
+                            )
+                            .clickable(onClick = onPrev)
+                            .testTag("prev_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipPrevious,
+                            contentDescription = stringResource(R.string.cd_previous),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .clip(playShape)
+                            .background(
+                                Brush.linearGradient(listOf(accent, MaterialTheme.colorScheme.secondary))
+                            )
+                            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.25f)
+                            .clickable(onClick = onTogglePlay)
+                            .testTag("player_play_pause_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playback.isPlaying) stringResource(R.string.cd_pause) else stringResource(R.string.cd_play),
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(nextShape)
+                            .background(
+                                if (style.isExpressive) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+                            )
+                            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.95f)
+                            .then(
+                                if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, nextShape)
+                                else Modifier
+                            )
+                            .clickable(onClick = onNext)
+                            .testTag("next_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipNext,
+                            contentDescription = stringResource(R.string.cd_next),
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(repeatShape)
+                            .background(
+                                if (style.isExpressive) {
+                                    if (repeatMode != RepeatMode.OFF) accent.copy(alpha = 0.26f) else MaterialTheme.colorScheme.surfaceVariant
+                                } else Color.Transparent
+                            )
+                            .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.85f)
+                            .then(
+                                if (style.isExpressive) Modifier.border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, repeatShape)
+                                else Modifier
+                            )
+                            .clickable(onClick = onCycleRepeat)
+                            .testTag("repeat_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (repeatMode == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = stringResource(R.string.cd_loop),
+                            tint = if (repeatMode != RepeatMode.OFF) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -547,8 +617,20 @@ fun NowPlayingOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                            .then(
+                                if (style.isLiquidGlass) {
+                                    Modifier.liquidGlassSurface(
+                                        style = style,
+                                        shape = RoundedCornerShape(25.dp),
+                                        variant = LiquidGlassVariant.PRISM,
+                                        cornerRadius = 25.dp
+                                    )
+                                } else {
+                                    Modifier
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                }
+                            )
                             .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -559,15 +641,37 @@ fun NowPlayingOverlay(
                                 label = "engineBg"
                             )
                             val fg by animateColorAsState(
-                                if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                if (selected) {
+                                    if (style.isLiquidGlass) {
+                                        if (style.isDark) Color.White else accent
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    }
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
                                 label = "engineFg"
                             )
                             Row(
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(48.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(bg)
+                                    .then(
+                                        if (style.isLiquidGlass && selected) {
+                                            Modifier.liquidGlassSurface(
+                                                style = style,
+                                                shape = RoundedCornerShape(21.dp),
+                                                variant = LiquidGlassVariant.HYDRO,
+                                                cornerRadius = 21.dp,
+                                                veilColor = if (style.isDark) accent.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.72f),
+                                                borderAccent = accent.copy(alpha = if (style.isDark) 0.65f else 0.45f)
+                                            )
+                                        } else {
+                                            Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (style.isLiquidGlass) Color.Transparent else bg)
+                                        }
+                                    )
                                     .clickable { onSetSoundMode(mode) }
                                     .testTag("engine_toggle_${mode.name.lowercase()}"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -608,7 +712,7 @@ fun NowPlayingOverlay(
                         Column {
                             Text("BPM & Tempo", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${effectiveBpm} BPM (${String.format("%.2fx", playback.speedMultiplier)})",
+                                "${effectiveBpm} BPM (${String.format(Locale.US, "%.2fx", playback.speedMultiplier)})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = accent
                             )
@@ -623,17 +727,29 @@ fun NowPlayingOverlay(
                         }
                     }
                 }
-                Slider(
-                    value = playback.speedMultiplier,
-                    onValueChange = onSetSpeed,
-                    valueRange = 0.25f..3.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent,
-                        inactiveTrackColor = accent.copy(alpha = 0.2f)
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("bpm_slider")
-                )
+                if (style.isLiquidGlass) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LiquidGlassSlider(
+                        value = playback.speedMultiplier,
+                        onValueChange = onSetSpeed,
+                        valueRange = 0.25f..3.0f,
+                        valueFormatter = { String.format(Locale.US, "%.2fx", it) },
+                        modifier = Modifier.fillMaxWidth().testTag("bpm_slider")
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                } else {
+                    Slider(
+                        value = playback.speedMultiplier,
+                        onValueChange = onSetSpeed,
+                        valueRange = 0.25f..3.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = accent,
+                            activeTrackColor = accent,
+                            inactiveTrackColor = accent.copy(alpha = 0.2f)
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("bpm_slider")
+                    )
+                }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)) { mult ->
                         val active = kotlin.math.abs(playback.speedMultiplier - mult) < 0.04f
@@ -685,11 +801,19 @@ fun EqualizerBottomSheet(
                     Icon(Icons.Rounded.Equalizer, contentDescription = null, tint = accent)
                     Text("Custom 5-Band Equalizer", style = MaterialTheme.typography.titleLarge)
                 }
-                Switch(
-                    checked = enabled,
-                    onCheckedChange = onToggleEnabled,
-                    modifier = Modifier.testTag("eq_enable_switch")
-                )
+                if (style.isLiquidGlass) {
+                    LiquidGlassToggle(
+                        checked = enabled,
+                        onCheckedChange = onToggleEnabled,
+                        modifier = Modifier.testTag("eq_enable_switch")
+                    )
+                } else {
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = onToggleEnabled,
+                        modifier = Modifier.testTag("eq_enable_switch")
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(12.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -715,14 +839,25 @@ fun EqualizerBottomSheet(
                         color = style.subtleText,
                         modifier = Modifier.width(54.dp)
                     )
-                    Slider(
-                        value = valDb,
-                        onValueChange = { onUpdateBand(idx, it) },
-                        valueRange = -12f..12f,
-                        enabled = enabled,
-                        colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
-                        modifier = Modifier.weight(1f).testTag("eq_slider_$idx")
-                    )
+                    if (style.isLiquidGlass) {
+                        LiquidGlassSlider(
+                            value = valDb,
+                            onValueChange = { onUpdateBand(idx, it) },
+                            valueRange = -12f..12f,
+                            enabled = enabled,
+                            showValue = false,
+                            modifier = Modifier.weight(1f).padding(vertical = 4.dp).testTag("eq_slider_$idx")
+                        )
+                    } else {
+                        Slider(
+                            value = valDb,
+                            onValueChange = { onUpdateBand(idx, it) },
+                            valueRange = -12f..12f,
+                            enabled = enabled,
+                            colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                            modifier = Modifier.weight(1f).testTag("eq_slider_$idx")
+                        )
+                    }
                     Text(
                         text = "${if (valDb >= 0) "+" else ""}${valDb.roundToInt()}dB",
                         style = MaterialTheme.typography.labelSmall,
@@ -765,7 +900,7 @@ fun TrackDiagnosticsDialog(
                     Text(
                         "Vanilla Instruments: ${sequence.vanillaInstrumentCount}  ·  Layers: ${sequence.layerCount}\n" +
                             "Notes: ${sequence.notes.size}  ·  Time Sig: ${sequence.timeSignature}/4\n" +
-                            "Base Tempo: ${String.format("%.2f", sequence.tempoTps)} TPS (${sequence.baseBpm.roundToInt()} BPM)",
+                            "Base Tempo: ${String.format(Locale.US, "%.2f", sequence.tempoTps)} TPS (${sequence.baseBpm.roundToInt()} BPM)",
                         style = MaterialTheme.typography.bodySmall,
                         color = style.subtleText
                     )

@@ -1,7 +1,13 @@
 package com.example
 
+import com.example.audio.AudioFileFormat
 import com.example.audio.AudioSynthesizer
+import com.example.audio.CustomInstrumentInfo
+import com.example.audio.NbsLayerInfo
 import com.example.audio.NbsParser
+import com.example.audio.NbsWriter
+import com.example.audio.NoteEvent
+import com.example.audio.ParsedSequence
 import com.example.data.NoteCraftBackupManager
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -229,6 +235,98 @@ class NoteCraftParityAndSecurityTest {
         val out = eq.processLeft(Float.NaN)
         assertTrue(out.isFinite())
         assertEquals(0f, out, 0.0001f)
+    }
+
+    @Test
+    fun nbsWriter_preservesV6InstrumentsSparseLayersAndCustomInstruments() {
+        val original = ParsedSequence(
+            title = "Trumpet Test",
+            author = "Tester",
+            originalAuthor = "",
+            description = "Checks v6 + sparse layers + custom instruments",
+            sourceFormat = AudioFileFormat.NBS,
+            nbsVersion = 6,
+            vanillaInstrumentCount = 20,
+            tempoTps = 10f,
+            lengthTicks = 12,
+            layerCount = 3,
+            timeSignature = 4,
+            loopEnabled = true,
+            maxLoopCount = 2,
+            loopStartTick = 4,
+            notes = listOf(
+                NoteEvent(tick = 2, layer = 2, instrument = 17, key = 48, velocity = 90, panning = 120, pitch = 1500)
+            ),
+            layers = listOf(
+                NbsLayerInfo(index = 2, name = "Brass Lead", locked = true, volume = 85, stereo = 130)
+            ),
+            customInstruments = listOf(
+                CustomInstrumentInfo(name = "Chime", fileName = "chime.ogg", key = 50, pressKey = true)
+            ),
+            usedFallbackRepair = false,
+            repairLog = emptyList()
+        )
+
+        val encoded = NbsWriter.toOpenNbsV5(original)
+        val decoded = NbsParser.parse(encoded, "Fallback")
+
+        assertEquals(6, decoded.nbsVersion)
+        assertEquals(20, decoded.vanillaInstrumentCount)
+        assertEquals(1, decoded.notes.size)
+        assertEquals(17, decoded.notes[0].instrument)
+        assertEquals(1500, decoded.notes[0].pitch)
+        assertEquals(2, decoded.notes[0].layer)
+        assertEquals("Brass Lead", decoded.layers[2].name)
+        assertTrue(decoded.layers[2].locked)
+        assertEquals(85, decoded.layers[2].volume)
+        assertEquals(130, decoded.layers[2].stereo)
+        assertEquals(1, decoded.customInstruments.size)
+        assertEquals("Chime", decoded.customInstruments[0].name)
+        assertEquals("chime.ogg", decoded.customInstruments[0].fileName)
+        assertEquals(50, decoded.customInstruments[0].key)
+        assertTrue(decoded.customInstruments[0].pressKey)
+    }
+
+    @Test
+    fun nbsParser_respectsAllowFallbackRepairFalse() {
+        val malformed = ByteArray(18) { idx -> (idx * 37 + 13).toByte() }
+        val strictResult = NbsParser.parse(malformed, "Broken", allowFallbackRepair = false)
+        assertEquals(0, strictResult.notes.size)
+        assertTrue(
+            "Expected repairLog to mention disabled fallback, got ${strictResult.repairLog}",
+            strictResult.repairLog.any { it.contains("auto fallback repair is disabled", ignoreCase = true) }
+        )
+
+        val validSeq = ParsedSequence(
+            title = "Strict Valid",
+            author = "Tester",
+            originalAuthor = "",
+            description = "Should decode cleanly even without fallback repair",
+            sourceFormat = AudioFileFormat.NBS,
+            nbsVersion = 6,
+            vanillaInstrumentCount = 20,
+            tempoTps = 10f,
+            lengthTicks = 4,
+            layerCount = 1,
+            timeSignature = 4,
+            loopEnabled = false,
+            maxLoopCount = 0,
+            loopStartTick = 0,
+            notes = listOf(
+                NoteEvent(tick = 1, layer = 0, instrument = 0, key = 45, velocity = 100, panning = 100, pitch = 0)
+            ),
+            layers = listOf(
+                NbsLayerInfo(index = 0, name = "Piano", locked = false, volume = 100, stereo = 100)
+            ),
+            customInstruments = emptyList(),
+            usedFallbackRepair = false,
+            repairLog = emptyList()
+        )
+        val encoded = NbsWriter.toOpenNbsV5(validSeq)
+        val decodedStrict = NbsParser.parse(encoded, "Fallback", allowFallbackRepair = false)
+        assertEquals("Strict Valid", decodedStrict.title)
+        assertEquals(1, decodedStrict.notes.size)
+        assertEquals(5, decodedStrict.nbsVersion)
     }
 
     private fun assertThrowsIllegalState(expectedSubstring: String, block: () -> Unit) {

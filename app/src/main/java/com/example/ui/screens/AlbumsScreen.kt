@@ -55,6 +55,8 @@ import com.example.data.AlbumEntity
 import com.example.data.TrackAlbumCrossRef
 import com.example.data.TrackEntity
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassOrbButton
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.theme.LocalNoteCraftStyle
 
 private data class AlbumSummary(
@@ -142,13 +144,24 @@ fun AlbumsScreen(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(onClick = { onSelectAlbum(null) }, modifier = Modifier.testTag("album_back_button")) {
-                            Icon(
-                                Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = stringResource(R.string.cd_back)
+                        if (style.isLiquidGlass) {
+                            LiquidGlassOrbButton(
+                                onClick = { onSelectAlbum(null) },
+                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.cd_back),
+                                variant = LiquidGlassVariant.HYDRO,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("album_back_button")
                             )
+                        } else {
+                            IconButton(onClick = { onSelectAlbum(null) }, modifier = Modifier.testTag("album_back_button")) {
+                                Icon(
+                                    Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = stringResource(R.string.cd_back)
+                                )
+                            }
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(selectedAlbum, style = MaterialTheme.typography.headlineSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(
@@ -158,15 +171,26 @@ fun AlbumsScreen(
                             )
                         }
                     }
-                    IconButton(
-                        onClick = { onToggleAlbumFavorite(selectedAlbum, isAlbumFav) },
-                        modifier = Modifier.testTag("album_detail_favorite_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isAlbumFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                    if (style.isLiquidGlass) {
+                        LiquidGlassOrbButton(
+                            onClick = { onToggleAlbumFavorite(selectedAlbum, isAlbumFav) },
+                            icon = if (isAlbumFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             contentDescription = stringResource(R.string.cd_favorite_album),
-                            tint = if (isAlbumFav) Color(0xFFF43F5E) else style.subtleText
+                            variant = if (isAlbumFav) LiquidGlassVariant.HYDRO else LiquidGlassVariant.PRISM,
+                            tint = if (isAlbumFav) Color(0xFFF43F5E) else style.subtleText,
+                            modifier = Modifier.testTag("album_detail_favorite_button")
                         )
+                    } else {
+                        IconButton(
+                            onClick = { onToggleAlbumFavorite(selectedAlbum, isAlbumFav) },
+                            modifier = Modifier.testTag("album_detail_favorite_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isAlbumFav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                contentDescription = stringResource(R.string.cd_favorite_album),
+                                tint = if (isAlbumFav) Color(0xFFF43F5E) else style.subtleText
+                            )
+                        }
                     }
                 }
             }
@@ -222,15 +246,26 @@ fun AlbumsScreen(
                         color = style.subtleText
                     )
                 }
-                IconButton(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier.testTag("create_album_button")
-                ) {
-                    Icon(
-                        Icons.Rounded.CreateNewFolder,
+                if (style.isLiquidGlass) {
+                    LiquidGlassOrbButton(
+                        onClick = { showCreateDialog = true },
+                        icon = Icons.Rounded.CreateNewFolder,
                         contentDescription = stringResource(R.string.cd_add_album),
-                        tint = accent
+                        variant = LiquidGlassVariant.HYDRO,
+                        tint = accent,
+                        modifier = Modifier.testTag("create_album_button")
                     )
+                } else {
+                    IconButton(
+                        onClick = { showCreateDialog = true },
+                        modifier = Modifier.testTag("create_album_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.CreateNewFolder,
+                            contentDescription = stringResource(R.string.cd_add_album),
+                            tint = accent
+                        )
+                    }
                 }
             }
 
@@ -275,14 +310,21 @@ fun AlbumsScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Rounded.FavoriteBorder,
+                                imageVector = if (showLikedOnly) Icons.Rounded.FavoriteBorder else Icons.Rounded.Album,
                                 contentDescription = null,
-                                tint = Color(0xFFF43F5E),
+                                tint = if (showLikedOnly) Color(0xFFF43F5E) else accent,
                                 modifier = Modifier.size(40.dp)
                             )
-                            Text("No liked albums yet", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Tap the heart button on any album card to pin it to Liked Albums.",
+                                text = if (showLikedOnly) "No liked albums yet" else "No albums yet",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                            Text(
+                                text = if (showLikedOnly) {
+                                    "Tap the heart button on any album card to pin it to Liked Albums."
+                                } else {
+                                    "Tap the folder icon above or swipe left on any track in Library to create an album."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = style.subtleText
                             )

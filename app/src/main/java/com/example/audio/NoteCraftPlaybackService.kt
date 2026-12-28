@@ -26,7 +26,8 @@ data class MediaNotificationSnapshot(
     val subtitle: String = "Note Block Studio",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
-    val durationMs: Long = 0L
+    val durationMs: Long = 0L,
+    val speedMultiplier: Float = 1f
 )
 
 /**
@@ -174,7 +175,11 @@ class NoteCraftPlaybackService : Service() {
             session.setPlaybackState(
                 PlaybackState.Builder()
                     .setActions(actions)
-                    .setState(stateCode, snap.positionMs.coerceAtLeast(0L), if (snap.isPlaying) 1f else 0f)
+                    .setState(
+                        stateCode,
+                        snap.positionMs.coerceAtLeast(0L),
+                        if (snap.isPlaying) snap.speedMultiplier.coerceIn(0.25f, 3.0f) else 0f
+                    )
                     .build()
             )
             session.setMetadata(

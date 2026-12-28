@@ -98,10 +98,15 @@ import com.example.ui.MainDestination
 import com.example.ui.NoteCraftViewModel
 import com.example.ui.components.ConnectivityPulseOverlay
 import com.example.ui.components.ExpressiveShapesTokens
+import com.example.ui.components.LiquidDockTab
+import com.example.ui.components.LiquidGlassDock
+import com.example.ui.components.LiquidGlassOrbButton
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.components.MiniPlayerHost
 import com.example.ui.components.NoteCraftBackdrop
 import com.example.ui.components.UNIFIED_GLASS_BORDER_WIDTH
 import com.example.ui.components.expressiveGlossSheen
+import com.example.ui.components.liquidGlassSurface
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import com.example.ui.screens.AlbumsScreen
@@ -309,22 +314,38 @@ private fun NoteCraftApp(
                 snackbarHost = { SnackbarHost(snackbarHostState) },
                 floatingActionButton = {
                     if (ui.currentDestination == MainDestination.LIBRARY && !ui.isNowPlayingOpen) {
-                        val fabShape = if (style.isExpressive) ExpressiveShapesTokens.LeafPillow else RoundedCornerShape(16.dp)
-                        FloatingActionButton(
-                            onClick = { filePicker.launch(arrayOf("*/*")) },
-                            shape = fabShape,
-                            containerColor = style.accentColor,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier
-                                .padding(bottom = if (ui.currentTrack != null && useRail) 72.dp else 0.dp)
-                                .clip(fabShape)
-                                .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.15f)
-                                .testTag("fab_import_file")
-                        ) {
-                            Icon(
-                                Icons.Rounded.FileUpload,
-                                contentDescription = stringResource(R.string.cd_import)
-                            )
+                        if (style.isLiquidGlass) {
+                            if (useRail) {
+                                LiquidGlassOrbButton(
+                                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                                    icon = Icons.Rounded.FileUpload,
+                                    contentDescription = stringResource(R.string.cd_import),
+                                    size = 56.dp,
+                                    variant = LiquidGlassVariant.HYDRO,
+                                    tint = if (style.isDark) Color.White else style.accentColor,
+                                    modifier = Modifier
+                                        .padding(bottom = if (ui.currentTrack != null) 72.dp else 0.dp)
+                                        .testTag("fab_import_file")
+                                )
+                            }
+                        } else {
+                            val fabShape = if (style.isExpressive) ExpressiveShapesTokens.LeafPillow else RoundedCornerShape(16.dp)
+                            FloatingActionButton(
+                                onClick = { filePicker.launch(arrayOf("*/*")) },
+                                shape = fabShape,
+                                containerColor = style.accentColor,
+                                contentColor = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier
+                                    .padding(bottom = if (ui.currentTrack != null && useRail) 72.dp else 0.dp)
+                                    .clip(fabShape)
+                                    .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 1.15f)
+                                    .testTag("fab_import_file")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.FileUpload,
+                                    contentDescription = stringResource(R.string.cd_import)
+                                )
+                            }
                         }
                     }
                 },
@@ -347,11 +368,33 @@ private fun NoteCraftApp(
                                     onNext = { viewModel.skipNext() }
                                 )
                             }
-                            FloatingRoundedDock(
-                                selectedDest = ui.currentDestination,
-                                motionStyle = settings.motionStyle,
-                                onSelect = viewModel::navigate
-                            )
+                            if (style.isLiquidGlass) {
+                                val dockTabs = NAV_ITEMS.map { item ->
+                                    LiquidDockTab(
+                                        route = item.dest.route,
+                                        label = stringResource(item.labelRes),
+                                        selectedIcon = item.selectedIcon,
+                                        unselectedIcon = item.unselectedIcon
+                                    )
+                                }
+                                val selectedIdx = NAV_ITEMS.indexOfFirst { it.dest == ui.currentDestination }.coerceAtLeast(0)
+                                LiquidGlassDock(
+                                    tabs = dockTabs,
+                                    selectedIndex = selectedIdx,
+                                    onSelect = { idx -> viewModel.navigate(NAV_ITEMS[idx].dest) },
+                                    auxIcon = if (ui.currentDestination == MainDestination.LIBRARY) Icons.Rounded.FileUpload else null,
+                                    auxContentDescription = if (ui.currentDestination == MainDestination.LIBRARY) stringResource(R.string.cd_import) else null,
+                                    onAuxClick = if (ui.currentDestination == MainDestination.LIBRARY) {
+                                        { filePicker.launch(arrayOf("*/*")) }
+                                    } else null
+                                )
+                            } else {
+                                FloatingRoundedDock(
+                                    selectedDest = ui.currentDestination,
+                                    motionStyle = settings.motionStyle,
+                                    onSelect = viewModel::navigate
+                                )
+                            }
                         }
                     }
                 }
@@ -374,14 +417,31 @@ private fun NoteCraftApp(
                                 .padding(start = 12.dp, top = 8.dp, bottom = 14.dp, end = 4.dp)
                         ) {
                             NavigationRail(
-                                containerColor = if (style.isFrostGlass) style.glassSurfaceStrong else MaterialTheme.colorScheme.surface,
+                                containerColor = when {
+                                    style.isLiquidGlass -> Color.Transparent
+                                    style.isFrostGlass -> style.glassSurfaceStrong
+                                    else -> MaterialTheme.colorScheme.surface
+                                },
                                 windowInsets = WindowInsets(0, 0, 0, 0),
                                 modifier = Modifier
                                     .fillMaxHeight()
                                     .shadow(if (style.isDark) 8.dp else 4.dp, RoundedCornerShape(28.dp))
-                                    .clip(RoundedCornerShape(28.dp))
-                                    .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.45f)
-                                    .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(28.dp))
+                                    .then(
+                                        if (style.isLiquidGlass) {
+                                            Modifier.liquidGlassSurface(
+                                                style = style,
+                                                shape = RoundedCornerShape(28.dp),
+                                                variant = LiquidGlassVariant.PRISM,
+                                                cornerRadius = 28.dp,
+                                                veilColor = style.glassSurfaceStrong
+                                            )
+                                        } else {
+                                            Modifier
+                                                .clip(RoundedCornerShape(28.dp))
+                                                .expressiveGlossSheen(enabled = style.isExpressive, isDark = style.isDark, intensity = 0.45f)
+                                                .border(UNIFIED_GLASS_BORDER_WIDTH, style.glassBorderTop, RoundedCornerShape(28.dp))
+                                        }
+                                    )
                             ) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 NAV_ITEMS.forEach { item ->

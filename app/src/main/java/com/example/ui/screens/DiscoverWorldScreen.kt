@@ -24,12 +24,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Login
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.Login
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -58,6 +58,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -67,6 +68,10 @@ import com.example.R
 import com.example.data.WorldSearchState
 import com.example.data.WorldSongResult
 import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidGlassCluster
+import com.example.ui.components.LiquidGlassOrbButton
+import com.example.ui.components.LiquidGlassSearchBar
+import com.example.ui.components.LiquidGlassVariant
 import com.example.ui.theme.LocalNoteCraftStyle
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -116,22 +121,44 @@ fun DiscoverWorldScreen(
                     color = style.subtleText
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onNavigateToSettingsSignIn,
-                    modifier = Modifier.testTag("world_account_button")
-                ) {
-                    Icon(
-                        imageVector = if (isSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
-                        contentDescription = stringResource(R.string.cd_world_account),
-                        tint = if (isSignedIn) accent else style.subtleText
-                    )
+            if (style.isLiquidGlass) {
+                val lgInk = if (style.isDark) Color.White else Color(0xFF0E0E12)
+                LiquidGlassCluster {
+                    IconButton(
+                        onClick = onNavigateToSettingsSignIn,
+                        modifier = Modifier.testTag("world_account_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                            contentDescription = stringResource(R.string.cd_world_account),
+                            tint = if (isSignedIn) accent else lgInk
+                        )
+                    }
+                    IconButton(
+                        onClick = { showUrlDialog = true },
+                        modifier = Modifier.testTag("world_direct_url_button")
+                    ) {
+                        Icon(Icons.Rounded.Link, contentDescription = "Download from direct URL", tint = lgInk)
+                    }
                 }
-                IconButton(
-                    onClick = { showUrlDialog = true },
-                    modifier = Modifier.testTag("world_direct_url_button")
-                ) {
-                    Icon(Icons.Rounded.Link, contentDescription = "Download from direct URL", tint = accent)
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onNavigateToSettingsSignIn,
+                        modifier = Modifier.testTag("world_account_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isSignedIn) Icons.Rounded.CheckCircle else Icons.Rounded.AccountCircle,
+                            contentDescription = stringResource(R.string.cd_world_account),
+                            tint = if (isSignedIn) accent else style.subtleText
+                        )
+                    }
+                    IconButton(
+                        onClick = { showUrlDialog = true },
+                        modifier = Modifier.testTag("world_direct_url_button")
+                    ) {
+                        Icon(Icons.Rounded.Link, contentDescription = "Download from direct URL", tint = accent)
+                    }
                 }
             }
         }
@@ -168,26 +195,46 @@ fun DiscoverWorldScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = { Text("Search Note Block World...") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = style.glassSurface,
-                        unfocusedContainerColor = style.glassSurface,
-                        focusedBorderColor = accent,
-                        unfocusedBorderColor = style.glassBorderTop
-                    ),
-                    modifier = Modifier.weight(1f).testTag("world_search_input")
-                )
-                Button(
-                    onClick = { onSearch(query) },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.height(54.dp).testTag("world_search_button")
-                ) {
-                    Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.cd_search))
+                if (style.isLiquidGlass) {
+                    val lgInk = if (style.isDark) Color.White else Color(0xFF0E0E12)
+                    LiquidGlassSearchBar(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = "Search Note Block World...",
+                        onClear = { onQueryChange("") },
+                        modifier = Modifier.weight(1f).testTag("world_search_input")
+                    )
+                    LiquidGlassOrbButton(
+                        onClick = { onSearch(query) },
+                        icon = Icons.Rounded.Search,
+                        contentDescription = stringResource(R.string.cd_search),
+                        size = 48.dp,
+                        variant = LiquidGlassVariant.HYDRO,
+                        tint = lgInk,
+                        modifier = Modifier.testTag("world_search_button")
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = { Text("Search Note Block World...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = style.glassSurface,
+                            unfocusedContainerColor = style.glassSurface,
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = style.glassBorderTop
+                        ),
+                        modifier = Modifier.weight(1f).testTag("world_search_input")
+                    )
+                    Button(
+                        onClick = { onSearch(query) },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.height(54.dp).testTag("world_search_button")
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = stringResource(R.string.cd_search))
+                    }
                 }
             }
 
@@ -217,7 +264,7 @@ fun DiscoverWorldScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Icon(Icons.Rounded.Login, contentDescription = null, tint = accent)
+                                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, tint = accent)
                                         Text("Sign In to noteblock.world", style = MaterialTheme.typography.titleMedium)
                                     }
                                     Text(
@@ -234,7 +281,7 @@ fun DiscoverWorldScreen(
                                         onClick = onNavigateToSettingsSignIn,
                                         modifier = Modifier.fillMaxWidth().testTag("world_go_settings_signin_button")
                                     ) {
-                                        Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text("Open Settings to Sign In")
                                     }
@@ -283,7 +330,7 @@ fun DiscoverWorldScreen(
                                             onClick = onNavigateToSettingsSignIn,
                                             modifier = Modifier.testTag("error_go_settings_signin_button")
                                         ) {
-                                            Icon(Icons.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.AutoMirrored.Rounded.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text("Sign In (Settings)")
                                         }
@@ -415,15 +462,22 @@ fun DiscoverWorldScreen(
                                     view: WebView?,
                                     request: WebResourceRequest?
                                 ): Boolean {
-                                    val url = request?.url?.toString().orEmpty()
-                                    val lower = url.lowercase()
-                                    if (lower.endsWith(".nbs") || lower.endsWith(".mid") ||
-                                        lower.endsWith(".midi") || lower.endsWith(".ogg") ||
-                                        lower.endsWith(".opus") || lower.endsWith(".mp3") ||
-                                        lower.endsWith(".flac") || lower.endsWith(".aac") ||
-                                        lower.endsWith(".wav") || lower.endsWith(".m4a") ||
-                                        lower.contains("/download")
-                                    ) {
+                                    val uri = request?.url ?: return true
+                                    val scheme = uri.scheme?.lowercase().orEmpty()
+                                    if (scheme != "https" && scheme != "http") {
+                                        return true
+                                    }
+                                    val url = uri.toString()
+                                    val path = uri.path?.lowercase().orEmpty()
+                                    val host = uri.host?.lowercase().orEmpty()
+                                    val hasAudioExt = path.endsWith(".nbs") || path.endsWith(".mid") ||
+                                        path.endsWith(".midi") || path.endsWith(".ogg") ||
+                                        path.endsWith(".opus") || path.endsWith(".mp3") ||
+                                        path.endsWith(".flac") || path.endsWith(".aac") ||
+                                        path.endsWith(".wav") || path.endsWith(".m4a")
+                                    val isWorldDownloadPath = (host == "noteblock.world" || host.endsWith(".noteblock.world")) &&
+                                        (path == "/download" || path.endsWith("/download") || path.contains("/download/"))
+                                    if (hasAudioExt || isWorldDownloadPath) {
                                         onDownloadUrl(url, null)
                                         return true
                                     }
@@ -431,11 +485,21 @@ fun DiscoverWorldScreen(
                                 }
                             }
                             setDownloadListener { url, _, contentDisposition, _, _ ->
-                                val name = Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?")
-                                    .find(contentDisposition.orEmpty())?.groupValues?.getOrNull(1)
-                                onDownloadUrl(url, name)
+                                val scheme = android.net.Uri.parse(url).scheme?.lowercase().orEmpty()
+                                if (scheme == "https" || scheme == "http") {
+                                    val name = Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)\"?")
+                                        .find(contentDisposition.orEmpty())?.groupValues?.getOrNull(1)
+                                    onDownloadUrl(url, name)
+                                }
                             }
                             loadUrl("https://noteblock.world")
+                        }
+                    },
+                    onRelease = { webView ->
+                        runCatching {
+                            CookieManager.getInstance().flush()
+                            webView.stopLoading()
+                            webView.destroy()
                         }
                     }
                 )

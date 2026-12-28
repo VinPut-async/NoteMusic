@@ -6,6 +6,7 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.audio.AudioFileFormat
 import com.example.audio.MidiParser
+import com.example.audio.NativeRustDsp
 import com.example.audio.NbsParser
 import com.example.audio.NbsWriter
 import com.example.audio.ParsedSequence
@@ -61,7 +62,11 @@ class LibraryRepository(
         }
     }
 
-    suspend fun importFromUri(uri: Uri, targetAlbum: String = "Imported"): Result<TrackEntity> =
+    suspend fun importFromUri(
+        uri: Uri,
+        targetAlbum: String = "Imported",
+        allowFallbackRepair: Boolean = true
+    ): Result<TrackEntity> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val resolver = context.contentResolver
@@ -77,8 +82,12 @@ class LibraryRepository(
                     destFile.outputStream().use { output -> input.copyTo(output, bufferSize = 32 * 1024) }
                 } ?: error("Unable to read selected file.")
                 if (format.isSequence) {
-                    val bytes = destFile.readBytes()
-                    indexFileEntity(destFile, storedFileName, safeName, format, bytes, targetAlbum, sourceUrl = "")
+                    val bytes = readFileBounded(destFile, NativeRustDsp.MAX_NBS_BYTES)
+                        ?: run {
+                            destFile.delete()
+                            error("Sequence file exceeds 16 MB safety limit.")
+                        }
+                    indexFileEntity(destFile, storedFileName, safeName, format, bytes, targetAlbum, sourceUrl = "", allowFallbackRepair = allowFallbackRepair)
                 } else {
                     indexDirectAudioEntity(destFile, storedFileName, safeName, format, targetAlbum, sourceUrl = "")
                 }
@@ -89,7 +98,8 @@ class LibraryRepository(
         bytes: ByteArray,
         fileName: String,
         album: String = "Note Block World",
-        sourceUrl: String = ""
+        sourceUrl: String = "",
+        allowFallbackRepair: Boolean = true
     ): Result<TrackEntity> = withContext(Dispatchers.IO) {
         runCatching {
             val safeName = fileName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "track.nbs" }
@@ -99,7 +109,7 @@ class LibraryRepository(
             val destFile = File(libraryDir, storedFileName)
             destFile.writeBytes(bytes)
             if (format.isSequence) {
-                indexFileEntity(destFile, storedFileName, safeName, format, bytes, album, sourceUrl)
+                indexFileEntity(destFile, storedFileName, safeName, format, bytes, album, sourceUrl, allowFallbackRepair)
             } else {
                 indexDirectAudioEntity(destFile, storedFileName, safeName, format, album, sourceUrl)
             }
@@ -113,11 +123,12 @@ class LibraryRepository(
         format: AudioFileFormat,
         bytes: ByteArray,
         album: String,
-        sourceUrl: String
+        sourceUrl: String,
+        allowFallbackRepair: Boolean = true
     ): TrackEntity {
         val entity = when (format) {
             AudioFileFormat.NBS -> {
-                val seq = NbsParser.parse(bytes, safeName)
+                val seq = NbsParser.parse(bytes, safeName, allowFallbackRepair = allowFallbackRepair)
                 TrackEntity(
                     title = seq.title,
                     author = seq.author,
@@ -218,14 +229,34 @@ class LibraryRepository(
         return entity.copy(id = id)
     }
 
-    suspend fun loadSequenceForTrack(track: TrackEntity): ParsedSequence? = withContext(Dispatchers.IO) {
+    suspend fun loadSequenceForTrack(
+        track: TrackEntity,
+        allowFallbackRepair: Boolean = true
+    ): ParsedSequence? = withContext(Dispatchers.IO) {
         val file = File(track.filePath)
         if (!file.exists()) return@withContext null
-        val bytes = file.readBytes()
+        val bytes = readFileBounded(file, NativeRustDsp.MAX_NBS_BYTES) ?: return@withContext null
         when (AudioFileFormat.valueOf(track.format.takeIf { it in AudioFileFormat.entries.map(Enum<*>::name) } ?: "NBS")) {
-            AudioFileFormat.NBS -> NbsParser.parse(bytes, track.title)
+            AudioFileFormat.NBS -> NbsParser.parse(bytes, track.title, allowFallbackRepair = allowFallbackRepair)
             AudioFileFormat.MIDI -> MidiParser.parse(bytes, track.title)
             else -> null
+        }
+    }
+
+    private fun readFileBounded(file: File, maxBytes: Int): ByteArray? {
+        if (!file.isFile || file.length() > maxBytes.toLong()) return null
+        return file.inputStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return@use null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
         }
     }
 

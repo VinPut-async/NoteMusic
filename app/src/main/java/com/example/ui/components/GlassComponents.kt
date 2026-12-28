@@ -104,6 +104,11 @@ fun NoteCraftBackdrop(
                 modifier = Modifier.fillMaxSize()
             )
             Box(modifier = Modifier.fillMaxSize().background(scrimBrush))
+        } else if (style.isLiquidGlass) {
+            LiquidGlassAmbientBackdrop(
+                isDark = style.isDark,
+                accentColor = style.accentColor
+            )
         } else {
             Box(modifier = Modifier.fillMaxSize().background(m3GlowBrush))
         }
@@ -196,16 +201,32 @@ fun GlassCard(
     }
     val clickMod = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
 
+    val resolvedShape = if (style.isLiquidGlass && shape == RoundedCornerShape(22.dp)) RoundedCornerShape(24.dp) else shape
+    val resolvedCorner = if (style.isLiquidGlass) 24.dp else 22.dp
     Column(
         modifier = modifier
-            .clip(shape)
-            .background(bgColor, shape)
-            .expressiveGlossSheen(
-                enabled = style.isExpressive,
-                isDark = style.isDark,
-                intensity = if (strong) 0.62f else 0.42f
+            .then(
+                if (style.isLiquidGlass) {
+                    Modifier.liquidGlassSurface(
+                        style = style,
+                        shape = resolvedShape,
+                        variant = LiquidGlassVariant.PRISM,
+                        cornerRadius = resolvedCorner,
+                        veilColor = bgColor,
+                        borderAccent = borderAccent
+                    )
+                } else {
+                    Modifier
+                        .clip(shape)
+                        .background(bgColor, shape)
+                        .expressiveGlossSheen(
+                            enabled = style.isExpressive,
+                            isDark = style.isDark,
+                            intensity = if (strong) 0.62f else 0.42f
+                        )
+                        .border(UNIFIED_GLASS_BORDER_WIDTH, borderColor, shape)
+                }
             )
-            .border(UNIFIED_GLASS_BORDER_WIDTH, borderColor, shape)
             .then(clickMod)
             .padding(contentPadding),
         content = content

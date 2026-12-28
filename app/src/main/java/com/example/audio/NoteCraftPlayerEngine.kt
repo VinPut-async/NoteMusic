@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -95,6 +96,7 @@ class NoteCraftPlayerEngine(
     private var layerStereos: IntArray = IntArray(0)
     private var layerLocked: BooleanArray = BooleanArray(0)
 
+    private val audioThreadLock = Any()
     private var audioThread: Thread? = null
     private var mediaProgressJob: Job? = null
     private var mediaPlayer: MediaPlayer? = null
@@ -121,7 +123,7 @@ class NoteCraftPlayerEngine(
 
     @Volatile private var seekTargetTick: Int = -1
     @Volatile private var playingFlag = false
-    @Volatile private var stopToken = 0
+    private val stopToken = AtomicInteger(0)
     @Volatile private var currentTickVolatile = 0
     @Volatile private var speedMultiplierVolatile = 1.0f
     @Volatile private var soundModeVolatile = SoundEngineMode.MINECRAFT
@@ -132,7 +134,6 @@ class NoteCraftPlayerEngine(
     @Volatile private var visualizerVisible = false
     @Volatile private var appForeground = true
 
-    private val fiveBandEq = AudioSynthesizer.FiveBandEqualizer()
     private var lastBtState = false
     private val audioDeviceCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
         object : AudioDeviceCallback() {
@@ -188,11 +189,11 @@ class NoteCraftPlayerEngine(
         // Smoothly rebuild AudioTrack with TWS-safe rate & buffer if playing a sequence when earbuds connect
         if (playingFlag && currentFormat.isSequence) {
             val seq = currentSequence ?: return
-            stopToken++
-            audioThread?.interrupt()
-            audioThread = null
-            val newToken = ++stopToken
-            startDedicatedAudioThread(seq, newToken)
+            val newToken = stopToken.incrementAndGet()
+            stopAudioThread(joinTimeoutMs = 120L)
+            if (playingFlag && currentFormat.isSequence && stopToken.get() == newToken) {
+                startDedicatedAudioThread(seq, newToken)
+            }
         }
     }
 
@@ -312,8 +313,9 @@ class NoteCraftPlayerEngine(
             return
         }
 
+        var createdMp: MediaPlayer? = null
         runCatching {
-            val mp = MediaPlayer().apply {
+            val mp = MediaPlayer().also { createdMp = it }.apply {
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -350,6 +352,9 @@ class NoteCraftPlayerEngine(
             }
             if (autoPlay) play()
         }.onFailure { err ->
+            if (mediaPlayer !== createdMp) {
+                runCatching { createdMp?.release() }
+            }
             _state.update {
                 it.copy(isPreparing = false, errorMessage = "Cannot play ${format.label}: ${err.message}")
             }
@@ -364,7 +369,8 @@ class NoteCraftPlayerEngine(
             val seq = currentSequence ?: return
             if (seq.notes.isEmpty()) return
             playingFlag = true
-            val myToken = ++stopToken
+            val myToken = stopToken.incrementAndGet()
+            stopAudioThread(joinTimeoutMs = 120L)
             _state.update { it.copy(isPlaying = true, errorMessage = null) }
             startDedicatedAudioThread(seq, myToken)
         } else {
@@ -385,9 +391,8 @@ class NoteCraftPlayerEngine(
 
     fun pause() {
         playingFlag = false
-        stopToken++
-        audioThread?.interrupt()
-        audioThread = null
+        stopToken.incrementAndGet()
+        stopAudioThread(joinTimeoutMs = 120L)
         mediaProgressJob?.cancel()
         mediaProgressJob = null
         runCatching { mediaPlayer?.takeIf { it.isPlaying }?.pause() }
@@ -444,26 +449,41 @@ class NoteCraftPlayerEngine(
         val normalized = List(5) { idx -> gainsDb.getOrElse(idx) { 0f }.coerceIn(-12f, 12f) }
         eqGainsVolatile = normalized
         eqVersionVolatile++
-        fiveBandEq.updateGains(normalized)
         _state.update { it.copy(eqGainsDb = normalized) }
         applyMediaEqualizer()
     }
 
+    /** Stops current playback without tearing down the Bluetooth/audio route callback. */
+    fun stopPlayback() {
+        stopInternal()
+        _state.update { it.copy(isPlaying = false, isPreparing = false, activeVoiceCount = 0) }
+    }
+
+    /** Full teardown for ViewModel destruction; permanently unregisters route callbacks. */
     fun stopAndRelease() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && audioDeviceCallback != null) {
             runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
         }
         stopInternal()
+        scope.coroutineContext[Job]?.cancel()
+    }
+
+    private fun stopAudioThread(joinTimeoutMs: Long) {
+        val threadToStop = synchronized(audioThreadLock) {
+            val t = audioThread
+            audioThread = null
+            t
+        } ?: return
+        threadToStop.interrupt()
+        if (Thread.currentThread() !== threadToStop) {
+            runCatching { threadToStop.join(joinTimeoutMs) }
+        }
     }
 
     private fun stopInternal() {
         playingFlag = false
-        stopToken++
-        audioThread?.let { t ->
-            t.interrupt()
-            runCatching { t.join(80L) }
-        }
-        audioThread = null
+        stopToken.incrementAndGet()
+        stopAudioThread(joinTimeoutMs = 120L)
         mediaProgressJob?.cancel()
         mediaProgressJob = null
         runCatching {
@@ -529,7 +549,7 @@ class NoteCraftPlayerEngine(
             }.getOrNull()
 
             if (track == null) {
-                if (myToken == stopToken) {
+                if (myToken == stopToken.get()) {
                     playingFlag = false
                     _state.update { it.copy(isPlaying = false, errorMessage = "Audio output device unavailable.") }
                 }
@@ -641,20 +661,23 @@ class NoteCraftPlayerEngine(
                 }
 
                 if (visualizerVisible && appForeground) {
-                    val bandIdx = ((note.key.coerceIn(15, 75) - 15) * 23 / 60).coerceIn(0, 23)
-                    val e = barEnergy[bandIdx] + 0.52f * (note.velocity * 0.01f)
-                    barEnergy[bandIdx] = if (e > 1f) 1f else e
+                    if (!useRust) {
+                        val bandIdx = ((note.key.coerceIn(15, 75) - 15) * 23 / 60).coerceIn(0, 23)
+                        val e = barEnergy[bandIdx] + 0.52f * (note.velocity * 0.01f)
+                        barEnergy[bandIdx] = if (e > 1f) 1f else e
+                    }
                     recentColors[colorWriteIdx] = inst.colorHex
                     colorWriteIdx = (colorWriteIdx + 1) and 7
                     if (colorCount < 8) colorCount++
                 }
             }
 
+            var completedNaturally = false
             try {
                 track.play()
                 var activeVoicesCount = 0
 
-                while (playingFlag && myToken == stopToken) {
+                while (playingFlag && myToken == stopToken.get()) {
                     val seek = seekTargetTick
                     if (seek >= 0) {
                         currentTick = seek
@@ -715,7 +738,17 @@ class NoteCraftPlayerEngine(
                                     currentTickVolatile = currentTick
                                     samplesUntilNextTick += samplesPerTick
                                 } else if (activeVoicesCount == 0) {
-                                    if (myToken == stopToken) {
+                                    if (myToken == stopToken.get()) {
+                                        val tailSamples = subRendered * 2
+                                        if (tailSamples > 0) {
+                                            var tailOff = 0
+                                            while (tailOff < tailSamples && myToken == stopToken.get()) {
+                                                val w = track.write(pcmOut, tailOff, tailSamples - tailOff)
+                                                if (w < 0) break
+                                                if (w == 0) Thread.sleep(4L) else tailOff += w
+                                            }
+                                        }
+                                        completedNaturally = true
                                         playingFlag = false
                                         abandonAudioFocus()
                                         _state.update {
@@ -773,7 +806,17 @@ class NoteCraftPlayerEngine(
                                     currentTickVolatile = currentTick
                                     samplesUntilNextTick += samplesPerTick
                                 } else if (activeVoicesCount == 0) {
-                                    if (myToken == stopToken) {
+                                    if (myToken == stopToken.get()) {
+                                        val tailSamples = frame * 2
+                                        if (tailSamples > 0) {
+                                            var tailOff = 0
+                                            while (tailOff < tailSamples && myToken == stopToken.get()) {
+                                                val w = track.write(pcmOut, tailOff, tailSamples - tailOff)
+                                                if (w < 0) break
+                                                if (w == 0) Thread.sleep(4L) else tailOff += w
+                                            }
+                                        }
+                                        completedNaturally = true
                                         playingFlag = false
                                         abandonAudioFocus()
                                         _state.update {
@@ -846,7 +889,7 @@ class NoteCraftPlayerEngine(
                     // Write entire PCM chunk reliably (handles partial writes under Bluetooth A2DP congestion!)
                     var writeOffset = 0
                     var writeFailed = false
-                    while (writeOffset < pcmOut.size && playingFlag && myToken == stopToken) {
+                    while (writeOffset < pcmOut.size && playingFlag && myToken == stopToken.get()) {
                         val written = track.write(pcmOut, writeOffset, pcmOut.size - writeOffset)
                         if (written < 0) {
                             writeFailed = true
@@ -861,7 +904,7 @@ class NoteCraftPlayerEngine(
                     if (writeFailed) break
 
                     // Only push UI updates while app is visible so background playback uses near-zero CPU!
-                    if (appForeground && myToken == stopToken) {
+                    if (appForeground && myToken == stopToken.get()) {
                         val now = System.currentTimeMillis()
                         if (now - lastProgressPush >= 120L) {
                             lastProgressPush = now
@@ -942,15 +985,21 @@ class NoteCraftPlayerEngine(
                 rustHandle = 0L
                 if (handleToFree != 0L) NativeRustDsp.destroyEngine(handleToFree)
                 runCatching {
-                    track.pause()
-                    track.flush()
+                    if (completedNaturally) {
+                        track.stop()
+                    } else {
+                        track.pause()
+                        track.flush()
+                    }
                     track.release()
                 }
             }
         }, "NoteCraftAudioThread")
         t.isDaemon = true
         t.priority = Thread.MAX_PRIORITY
-        audioThread = t
+        synchronized(audioThreadLock) {
+            audioThread = t
+        }
         t.start()
     }
 
@@ -1000,7 +1049,7 @@ class NoteCraftPlayerEngine(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
                 val wasPlaying = mp.isPlaying
-                val params = mp.playbackParams ?: PlaybackParams()
+                val params = mp.playbackParams
                 params.speed = multiplier.coerceIn(0.25f, 3.0f)
                 mp.playbackParams = params
                 if (!wasPlaying && !playingFlag) mp.pause()

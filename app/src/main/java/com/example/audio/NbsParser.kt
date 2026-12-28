@@ -14,7 +14,11 @@ import kotlin.math.min
  */
 object NbsParser {
 
-    fun parse(bytes: ByteArray, fallbackTitle: String): ParsedSequence {
+    fun parse(
+        bytes: ByteArray,
+        fallbackTitle: String,
+        allowFallbackRepair: Boolean = true
+    ): ParsedSequence {
         val cleanTitle = fallbackTitle
             .substringBeforeLast('.')
             .replace('_', ' ')
@@ -27,9 +31,12 @@ object NbsParser {
             return emptyFallback(cleanTitle, "File exceeds 16 MB NBS safety limit.")
         }
 
-        // Fast-path: parse binary .nbs natively in Rust when libnotecraft_dsp.so is bundled
-        NativeRustDsp.parseNbsPacket(bytes)?.let { packet ->
-            decodeRustNbsPacket(packet, cleanTitle)?.let { return it }
+        // Fast-path: parse binary .nbs natively in Rust when libnotecraft_dsp.so is bundled.
+        // Skip when strict mode (allowFallbackRepair == false) is requested since the Rust packet runs fallback internally.
+        if (allowFallbackRepair) {
+            NativeRustDsp.parseNbsPacket(bytes)?.let { packet ->
+                decodeRustNbsPacket(packet, cleanTitle)?.let { return it }
+            }
         }
 
         val repairLog = mutableListOf<String>()
@@ -38,12 +45,25 @@ object NbsParser {
         val result = runCatching { parseStrictOrLenient(bytes, cleanTitle, repairLog) }
         if (result.isSuccess) {
             val parsed = result.getOrThrow()
-            if (parsed.notes.isNotEmpty() || parsed.lengthTicks > 0) {
+            if (parsed.notes.isNotEmpty() || (allowFallbackRepair && parsed.lengthTicks > 0)) {
                 return parsed
+            }
+            if (!allowFallbackRepair) {
+                return emptyFallback(
+                    cleanTitle,
+                    "Strict NBS parse returned 0 notes (auto fallback repair is disabled)."
+                )
             }
             usedFallback = true
             repairLog.add("Primary parser returned 0 notes; running fallback heuristic note scanner.")
         } else {
+            if (!allowFallbackRepair) {
+                val reason = result.exceptionOrNull()?.message ?: "malformed header"
+                return emptyFallback(
+                    cleanTitle,
+                    "Strict NBS parse failed: $reason (auto fallback repair is disabled)."
+                )
+            }
             usedFallback = true
             repairLog.add("Primary parser encountered: ${result.exceptionOrNull()?.message ?: "malformed header"}. Running fallback recovery.")
         }

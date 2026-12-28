@@ -297,7 +297,7 @@ pub extern "system" fn Java_com_example_audio_NativeRustDsp_nativeVerifyNcb(
     }
     match env.get_array_length(&ncb_bytes) {
         Ok(len) if len >= 0 && (len as usize) <= MAX_NCB_ENVELOPE_BYTES => {}
-        Ok(len) if (len as usize) > MAX_NCB_ENVELOPE_BYTES => return -6,
+        Ok(len) if len > 0 && (len as usize) > MAX_NCB_ENVELOPE_BYTES => return -6,
         _ => return -1,
     }
     let bytes = match env.convert_byte_array(&ncb_bytes) {

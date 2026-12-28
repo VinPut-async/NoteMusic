@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -220,5 +221,11 @@ class DiscordPresenceManager(private val context: Context) {
             ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
             runCatching { context.startActivity(fallback) }
         }
+    }
+
+    fun release() {
+        scope.coroutineContext[Job]?.cancel()
+        runCatching { httpClient.dispatcher.cancelAll() }
+        runCatching { httpClient.connectionPool.evictAll() }
     }
 }
